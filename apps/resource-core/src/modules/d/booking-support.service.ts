@@ -13,7 +13,7 @@ import { transactionLock } from '../../platform/transaction.js';
 import type { Identity } from './identity.service.js';
 import { ResourceDirectoryService } from './resource-directory.service.js';
 import type { PageDto } from './identity.dto.js';
-import type { BookingPolicyDto } from './booking-support.dto.js';
+import type { BookingPolicyDto, DispatchInternalNotificationsDto } from './booking-support.dto.js';
 type Tx = Prisma.TransactionClient;
 @Injectable()
 export class BookingSupportService {
@@ -26,6 +26,37 @@ export class BookingSupportService {
       where: { userId_eventKey: { userId, eventKey } },
       create: { id: randomUUID(), userId, eventKey, title, body },
       update: {},
+    });
+  }
+  async dispatchInternalNotifications(input: DispatchInternalNotificationsDto) {
+    const prefix = `${input.sourceModule.toLowerCase()}:`;
+    if (
+      input.sourceId.includes('..') ||
+      input.eventKey.includes('..') ||
+      !input.eventKey.startsWith(prefix) ||
+      input.recipientIds.some((id) => id.includes('..'))
+    ) {
+      throw new BadRequestException('Invalid internal notification identifiers or namespace');
+    }
+    const uniqueRecipients = [...new Set(input.recipientIds)];
+    return this.db.$transaction(async (tx) => {
+      const activeUsers = await tx.dUser.findMany({
+        where: { id: { in: uniqueRecipients }, enabled: true },
+        select: { id: true },
+      });
+      const activeSet = new Set(activeUsers.map((user) => user.id));
+      const activeIds = uniqueRecipients.filter((id) => activeSet.has(id));
+      const skippedRecipientIds = uniqueRecipients.filter((id) => !activeSet.has(id));
+      for (const userId of activeIds) {
+        await this.notify(tx, userId, input.eventKey, input.title, input.body);
+      }
+      return {
+        operationId: input.operationId,
+        sourceModule: input.sourceModule,
+        sourceId: input.sourceId,
+        deliveredCount: activeIds.length,
+        skippedRecipientIds,
+      };
     });
   }
   async notifications(identity: Identity, query: PageDto) {

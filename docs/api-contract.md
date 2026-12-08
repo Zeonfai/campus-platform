@@ -89,3 +89,9 @@ M3管理动作的DEPARTMENT严格匹配教室归属，公共开放只扩展报�
 Room/Seat/Department/Role/User管理投影返回revision；兼容旧内部投影时该字段在公共类型可选，管理页面不能猜版本。教室创建后院系与专属属性固定，修改拒绝409；房座/开放规则变更同M1 room锁并保留既有记录。开放规则GET返回全周快照和room revision，RepeatableRead避免混合快照；PUT整周替换、成功200返回新快照，星期1～7对应周一～周日、结束可24:00、空weekdays表示整周关闭，不支持跨日单段。前端409使编辑草稿失效，必须显式重读或重选，不能自动改revision重试。
 
 审计GET仅core记录，actorId/action/targetId精确匹配和游标分页，返回reason/time/traceId，不冒充跨服务汇总。CI源码已准备、官方Action固定SHA；本地完整ci-check已通过，尚未平台实际运行或配置门禁。无外部渠道的暂缓只决定本轮顺序，外部提醒仍未交付，不是任务书豁免。本轮D未人工体验、提交或推送。
+
+## 2026-12-08 M3 站内通知集成与界面完善
+
+新增 D 内部接口 `POST /internal/v1/notifications`（`dispatchInternalNotifications`），全项目契约增至 64 操作（D 30、M1 16、M2 7、M3 11）。请求体 `InternalNotificationBatchInput` 含 `operationId`（UUID）、`sourceModule`（`M2|M3`）、`sourceId`、`eventKey`、`recipientIds`（1..500）、`title` 与 `body`；服务端严格按 `sourceModule` 校验对应独立服务身份（`M3_SERVICE_TOKEN` / `M2_SERVICE_TOKEN`），校验 `eventKey` 须以 `${sourceModule.toLowerCase()}:` 开头以防止跨模块键碰撞，跳过停用或不存在账号并在单事务内按 `(userId, eventKey)` 幂等写入 `d_notifications`，返回 `deliveredCount` 与 `skippedRecipientIds`。
+
+`workflow` 追加第 4 条迁移 `20261208000100_m3_notification_outbox`（`m3_notification_outbox`，共 15 表），在报修创建、派单、完工、验收驳回、释放关闭及 SLA 超时升级同事务入队，由 `M3Worker` 在事务外经租约、`leaseToken` fence 与指数退避重试投递，写入 `notification.delivered`/`notification.failed` 审计事件。前端 `/work-orders` 补齐 SLA 维护政策新建/版本编辑（409 草稿冻结）、流程进度条、`syncError` 诊断与挂起态自动刷新。外部邮件/微信投递仍待后续配置，验证见 [2026-12-08 M3 验证](verification/2026-12-08-m3-enhancement.md)。

@@ -42,6 +42,7 @@ let corePort,
   proxy,
   workflowChild,
   gatewayMode = 'pass',
+  dropNotifyKey = null,
   groups = 0;
 const seenCommands = [];
 const pass = (label) => {
@@ -137,6 +138,7 @@ async function startGateway() {
   proxy = createServer((req, res) => {
     const isCommand =
       req.url.startsWith('/internal/v1/maintenance-blocks/') && req.method !== 'GET';
+    const isNotification = req.url === '/internal/v1/notifications' && req.method === 'POST';
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
@@ -147,7 +149,10 @@ async function startGateway() {
           method: req.method,
           sourceId: req.url.split('/')[4],
         });
-      if (isCommand && gatewayMode === 'block') {
+      if (
+        (isCommand && gatewayMode === 'block') ||
+        (isNotification && gatewayMode === 'block-notify')
+      ) {
         res.writeHead(503, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -157,10 +162,16 @@ async function startGateway() {
         return;
       }
       const drop =
-        isCommand &&
-        ((req.method === 'PUT' && gatewayMode === 'drop-next') ||
-          (req.method === 'POST' && gatewayMode === 'drop-release'));
-      if (drop) gatewayMode = 'pass';
+        (isCommand &&
+          ((req.method === 'PUT' && gatewayMode === 'drop-next') ||
+            (req.method === 'POST' && gatewayMode === 'drop-release'))) ||
+        (isNotification &&
+          gatewayMode === 'drop-notify' &&
+          (!dropNotifyKey || JSON.parse(body.toString()).eventKey === dropNotifyKey));
+      if (drop) {
+        gatewayMode = 'pass';
+        dropNotifyKey = null;
+      }
       const upstream = httpRequest(
         {
           hostname: '127.0.0.1',
@@ -207,13 +218,7 @@ async function setup() {
       [
         'manager',
         'MANAGED_ROOMS',
-        [
-          'm3.dispatch',
-          'm3.accept',
-          'm3.cancel',
-            'm3.policies.read',
-          'm2.approvals.decide',
-        ],
+        ['m3.dispatch', 'm3.accept', 'm3.cancel', 'm3.policies.read', 'm2.approvals.decide'],
       ],
       [
         'all',
@@ -225,7 +230,7 @@ async function setup() {
           'm3.accept',
           'm3.cancel',
           'm3.rate',
-            'm3.policies.read',
+          'm3.policies.read',
           'm3.policies.write',
         ],
       ],
@@ -415,6 +420,7 @@ async function cleanup() {
   for (const [table, column] of [
     ['m1_write_receipts', 'id'],
     ['m1_bookings', 'userId'],
+    ['d_notifications', 'userId'],
     ['d_audit_events', 'actorId'],
     ['d_users', 'id'],
     ['d_roles', 'id'],
@@ -1077,6 +1083,205 @@ try {
   }
   pass(
     'start-versus-cancel version fencing permits one transition and cannot revive a cancelled work order',
+  );
+
+  async function allNotifications(who) {
+    const items = [];
+    let cursor;
+    for (let page = 0; page < 10; page++) {
+      const query = new URLSearchParams({ limit: '100' });
+      if (cursor) query.set('cursor', cursor);
+      const r = await call(corePort, `/api/v1/notifications?${query}`, { token: tokens[who] });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      items.push(...r.body.items);
+      cursor = r.body.nextCursor;
+      if (!cursor) break;
+    }
+    return items;
+  }
+  async function waitNotification(who, title, needle, milliseconds = 12000) {
+    const end = Date.now() + milliseconds;
+    do {
+      const found = (await allNotifications(who)).find(
+        (item) => item.title === title && item.body.includes(needle),
+      );
+      if (found) return found;
+      await delay(100);
+    } while (Date.now() < end);
+    assert.fail(`Expected in-app notification "${title}" for ${who} containing ${needle}`);
+  }
+  async function waitNotificationOutbox(eventKey, predicate, milliseconds = 12000) {
+    const end = Date.now() + milliseconds;
+    let row;
+    do {
+      row = (
+        await workflowDb.query('SELECT * FROM m3_notification_outbox WHERE "eventKey"=$1', [
+          eventKey,
+        ])
+      ).rows[0];
+      if (row && predicate(row)) return row;
+      await delay(100);
+    } while (Date.now() < end);
+    assert.fail(
+      `Notification outbox ${eventKey} did not reach expected state: ${JSON.stringify(row)}`,
+    );
+  }
+
+  const directEventKey = `m3:${prefix}:direct-check:1`;
+  const directBody = {
+    operationId: randomUUID(),
+    sourceModule: 'M3',
+    sourceId: `${prefix}-direct`,
+    eventKey: directEventKey,
+    recipientIds: [`${prefix}-a`, `${prefix}-disabled`, `${prefix}-missing-user`],
+    title: '内部通知测试',
+    body: '仅向启用账号投递并跳过停用或不存在账号',
+  };
+  assert.equal(
+    (await call(corePort, '/internal/v1/notifications', { method: 'POST', body: directBody }))
+      .status,
+    401,
+    'Unauthenticated internal notification call must fail closed',
+  );
+  assert.equal(
+    (
+      await call(corePort, '/internal/v1/notifications', {
+        method: 'POST',
+        token: m2Token,
+        body: directBody,
+      })
+    ).status,
+    401,
+    'M2 service credential cannot spoof M3 notifications',
+  );
+  assert.equal(
+    (
+      await call(corePort, '/internal/v1/notifications', {
+        method: 'POST',
+        token: serviceToken,
+        body: { ...directBody, eventKey: `m1:${prefix}:spoof` },
+      })
+    ).status,
+    400,
+    'Cross-module eventKey namespace must be rejected',
+  );
+  const directOk = await call(corePort, '/internal/v1/notifications', {
+    method: 'POST',
+    token: serviceToken,
+    body: directBody,
+  });
+  assert.equal(directOk.status, 200, JSON.stringify(directOk.body));
+  assert.equal(directOk.body.deliveredCount, 1);
+  assert.deepEqual(directOk.body.skippedRecipientIds.sort(), [
+    `${prefix}-disabled`,
+    `${prefix}-missing-user`,
+  ]);
+  const directReplay = await call(corePort, '/internal/v1/notifications', {
+    method: 'POST',
+    token: serviceToken,
+    body: { ...directBody, operationId: randomUUID() },
+  });
+  assert.equal(directReplay.status, 200);
+  assert.equal(
+    (
+      await coreDb.query('SELECT count(*)::int AS n FROM d_notifications WHERE "eventKey"=$1', [
+        directEventKey,
+      ])
+    ).rows[0].n,
+    1,
+    'Notification delivery is idempotent by (userId, eventKey)',
+  );
+
+  let lifecycle = await create();
+  await waitNotification('manager', '收到新的物业报修工单', lifecycle.id);
+  lifecycle = await mustAction(lifecycle, 'assign', 'manager', {
+    assigneeId: `${prefix}-repair`,
+  });
+  await waitNotification('repair', '新维修任务已派发', lifecycle.id);
+  await mustAction(lifecycle, 'start', 'repair');
+  lifecycle = await waitState(lifecycle.id, 'IN_REPAIR');
+  lifecycle = await mustAction(lifecycle, 'complete', 'repair');
+  await waitNotification('manager', '维修工单已完工，待验收', lifecycle.id);
+  lifecycle = await mustAction(lifecycle, 'accept', 'manager', {
+    accepted: false,
+    comment: '插座仍松动，需继续维修',
+  });
+  await waitNotification('repair', '维修验收未通过，请继续维修', lifecycle.id);
+  lifecycle = await closeOrder(lifecycle);
+  await waitNotification('a', '报修工单已验收关闭', lifecycle.id);
+  const lifecycleDetail = await get(lifecycle.id);
+  assert.ok(
+    lifecycleDetail.events.some((event) => event.action === 'notification.delivered'),
+    'Delivered notifications are audited on the work order timeline',
+  );
+  pass(
+    'M3 internal notification auth/namespace enforcement, skipped disabled recipients and full lifecycle in-app notifications via D HTTP',
+  );
+
+  gatewayMode = 'block-notify';
+  const slaNotif = await create();
+  await workflowDb.query(
+    'UPDATE m3_work_order SET "responseDeadlineAt"=CURRENT_TIMESTAMP-interval \'1 second\' WHERE id=$1',
+    [slaNotif.id],
+  );
+  await waitEscalation(slaNotif.id, 'RESPONSE');
+  const slaKey = `m3:${slaNotif.id}:escalation:RESPONSE:1`;
+  const blockedNotif = await waitNotificationOutbox(
+    slaKey,
+    (row) =>
+      row.state === 'READY' && row.attempts >= 1 && row.lastError === 'DEPENDENCY_UNAVAILABLE',
+  );
+  assert.ok(blockedNotif.attempts >= 1);
+  assert.equal(
+    (
+      await coreDb.query('SELECT count(*)::int AS n FROM d_notifications WHERE "eventKey"=$1', [
+        slaKey,
+      ])
+    ).rows[0].n,
+    0,
+  );
+  dropNotifyKey = slaKey;
+  gatewayMode = 'drop-notify';
+  await workflowDb.query(
+    'UPDATE m3_notification_outbox SET "availableAt"=CURRENT_TIMESTAMP WHERE "eventKey"=$1',
+    [slaKey],
+  );
+  const waitCoreNotif = async () => {
+    const end = Date.now() + 10000;
+    do {
+      const n = (
+        await coreDb.query('SELECT count(*)::int AS n FROM d_notifications WHERE "eventKey"=$1', [
+          slaKey,
+        ])
+      ).rows[0].n;
+      if (n > 0) return n;
+      await delay(100);
+    } while (Date.now() < end);
+    assert.fail('Expected core notification commit before dropped response');
+  };
+  assert.ok((await waitCoreNotif()) >= 1);
+  await restart();
+  gatewayMode = 'pass';
+  await workflowDb.query(
+    'UPDATE m3_notification_outbox SET "availableAt"=CURRENT_TIMESTAMP,"leasedUntil"=CURRENT_TIMESTAMP WHERE "eventKey"=$1 AND state IN (\'READY\',\'PROCESSING\')',
+    [slaKey],
+  );
+  const doneNotif = await waitNotificationOutbox(slaKey, (row) => row.state === 'SUCCEEDED');
+  assert.ok(doneNotif.deliveredCount >= 1);
+  assert.equal(
+    (
+      await coreDb.query(
+        'SELECT count(*)::int AS n FROM d_notifications WHERE "userId"=$1 AND "eventKey"=$2',
+        [`${prefix}-manager`, slaKey],
+      )
+    ).rows[0].n,
+    1,
+    'Dropped notification response followed by service restart still deduplicates to one notification per recipient',
+  );
+  await waitNotification('manager', '维修工单超时升级（响应派单）', slaNotif.id);
+  assert.equal((await get(slaNotif.id)).status, 'NEW');
+  pass(
+    'SLA escalation durable notification outbox retries HTTP outage, recovers across dropped response and restart, and deduplicates in D',
   );
 } finally {
   for (const child of [...children]) await stop(child);

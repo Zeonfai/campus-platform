@@ -44,6 +44,49 @@ export function bump(revision: number): number {
 export function recipientIds(value: Prisma.JsonValue): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 }
+export function formatShanghai(date: Date): string {
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+export async function enqueueNotification(
+  tx: Tx,
+  input: {
+    workOrderId: string;
+    eventKey: string;
+    recipientIds: string[];
+    title: string;
+    body: string;
+  },
+): Promise<string | undefined> {
+  const recipients = [
+    ...new Set(input.recipientIds.filter((id) => typeof id === 'string' && id.trim().length > 0)),
+  ].slice(0, 500);
+  if (!recipients.length) return undefined;
+  const existing = await tx.m3NotificationOutbox.findUnique({
+    where: { eventKey: input.eventKey },
+    select: { operationId: true },
+  });
+  if (existing) return existing.operationId;
+  const operationId = randomUUID();
+  await tx.m3NotificationOutbox.create({
+    data: {
+      operationId,
+      workOrderId: input.workOrderId,
+      eventKey: input.eventKey.slice(0, 160),
+      recipientIds: json(recipients),
+      title: input.title.trim().slice(0, 200),
+      body: input.body.trim().slice(0, 1000),
+    },
+  });
+  return operationId;
+}
 export function workOrderView(a: WorkOrderRow, events = true) {
   return {
     id: a.id,
@@ -248,6 +291,7 @@ export class M3Service {
         });
       const now = new Date(),
         id = randomUUID();
+      const responseDeadlineAt = new Date(+now + policy.responseMinutes * 60000);
       await tx.m3WorkOrder.create({
         data: {
           id,
@@ -258,9 +302,16 @@ export class M3Service {
           description: input.description,
           policyId: policy.id,
           policyRevision: policy.revision,
-          responseDeadlineAt: new Date(+now + policy.responseMinutes * 60000),
+          responseDeadlineAt,
           escalationRecipientIds: json(context.escalationRecipientIds),
         },
+      });
+      await enqueueNotification(tx, {
+        workOrderId: id,
+        eventKey: `m3:${id}:created:1`,
+        recipientIds: context.escalationRecipientIds.filter((uid) => uid !== actor.user.id),
+        title: '收到新的物业报修工单',
+        body: `教室 ${context.room.code}（${context.room.name}）新增“${input.category}”报修，请于 ${formatShanghai(responseDeadlineAt)} 前完成响应派单。工单编号：${id}`,
       });
       await audit(tx, id, actor.user.id, 'work_order.created', {
         policyId: policy.id,
@@ -367,6 +418,13 @@ export class M3Service {
           reason: input.reason,
         },
       });
+      await enqueueNotification(tx, {
+        workOrderId: id,
+        eventKey: `m3:${id}:assigned:${revision}`,
+        recipientIds: [repairer.userId],
+        title: '新维修任务已派发',
+        body: `教室 ${a.roomId}（${a.category}）报修工单已指派给您，请尽快核对并开始维修。派单说明：${input.reason.slice(0, 200)}。工单编号：${id}`,
+      });
       await audit(tx, id, actor.user.id, 'work_order.assigned', {
         assigneeId: repairer.userId,
         previousAssigneeId: a.assigneeId,
@@ -447,13 +505,23 @@ export class M3Service {
           throw new ForbiddenException();
         this.requireState(a, ['IN_REPAIR']);
         const revision = bump(a.revision);
+        const acceptanceDeadlineAt = new Date(Date.now() + a.policy.acceptanceMinutes * 60000);
         await tx.m3WorkOrder.update({
           where: { id },
           data: {
             status: 'AWAITING_ACCEPTANCE',
             revision,
-            acceptanceDeadlineAt: new Date(Date.now() + a.policy.acceptanceMinutes * 60000),
+            acceptanceDeadlineAt,
           },
+        });
+        await enqueueNotification(tx, {
+          workOrderId: id,
+          eventKey: `m3:${id}:completed:${a.repairRound}:${revision}`,
+          recipientIds: recipientIds(a.escalationRecipientIds).filter(
+            (uid) => uid !== actor.user.id,
+          ),
+          title: '维修工单已完工，待验收',
+          body: `教室 ${a.roomId}（${a.category}）第 ${a.repairRound} 轮维修已提交完工，请于 ${formatShanghai(acceptanceDeadlineAt)} 前完成独立验收（完工验收确认释放前教室仍保持封锁）。工单编号：${id}`,
         });
         await audit(tx, id, actor.user.id, 'work_order.completed', {
           reason: input.reason,
@@ -506,16 +574,27 @@ export class M3Service {
             revision,
           });
         } else {
+          const nextRound = bump(a.repairRound);
+          const nextRepairDeadlineAt = new Date(Date.now() + a.policy.repairMinutes * 60000);
           await tx.m3WorkOrder.update({
             where: { id },
             data: {
               status: 'IN_REPAIR',
               revision,
-              repairRound: bump(a.repairRound),
-              repairDeadlineAt: new Date(Date.now() + a.policy.repairMinutes * 60000),
+              repairRound: nextRound,
+              repairDeadlineAt: nextRepairDeadlineAt,
               acceptanceDeadlineAt: null,
             },
           });
+          if (a.assigneeId) {
+            await enqueueNotification(tx, {
+              workOrderId: id,
+              eventKey: `m3:${id}:acceptance_rejected:${revision}`,
+              recipientIds: [a.assigneeId],
+              title: '维修验收未通过，请继续维修',
+              body: `教室 ${a.roomId}（${a.category}）验收未通过，教室继续保持维修封锁，进入第 ${nextRound} 轮维修（期限 ${formatShanghai(nextRepairDeadlineAt)}）。验收意见：${input.comment.slice(0, 200)}。工单编号：${id}`,
+            });
+          }
           await audit(tx, id, actor.user.id, 'work_order.acceptance_rejected', {
             comment: input.comment,
             round: a.repairRound,

@@ -1,6 +1,8 @@
 import type { components } from './generated/api.js';
 import type {
   MaintenanceCommand,
+  NotificationBatchCommand,
+  NotificationDispatchResult,
   OccupancyCommand,
   ResourceCommand,
   ResourceEffect,
@@ -150,6 +152,100 @@ export class ResourceCoreClient {
 
   releaseBlock(workOrderId: string, command: ResourceCommand): Promise<ResourceEffect> {
     return this.request('POST', 'maintenance-blocks', workOrderId, command, '/release');
+  }
+
+  async dispatchNotifications(
+    command: NotificationBatchCommand,
+  ): Promise<NotificationDispatchResult> {
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        command.operationId,
+      ) ||
+      !['M2', 'M3'].includes(command.sourceModule) ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(command.sourceId) ||
+      command.sourceId.includes('..') ||
+      !/^[A-Za-z0-9][A-Za-z0-9:._-]{2,159}$/.test(command.eventKey) ||
+      command.eventKey.includes('..') ||
+      !command.eventKey.startsWith(`${command.sourceModule.toLowerCase()}:`) ||
+      !Array.isArray(command.recipientIds) ||
+      command.recipientIds.length < 1 ||
+      command.recipientIds.length > 500 ||
+      !command.recipientIds.every(
+        (id) =>
+          typeof id === 'string' &&
+          /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(id) &&
+          !id.includes('..'),
+      ) ||
+      !command.title.trim() ||
+      command.title.trim().length > 200 ||
+      !command.body.trim() ||
+      command.body.trim().length > 1000
+    ) {
+      throw new Error('Invalid internal notification dispatch command');
+    }
+    const token = this.options.serviceToken();
+    if (!token || /[\r\n]/.test(token)) throw new Error('A valid service token is required');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 5000);
+    try {
+      const response = await fetch(new URL('/internal/v1/notifications', this.base), {
+        method: 'POST',
+        redirect: 'error',
+        signal: controller.signal,
+        cache: 'no-store',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'x-request-id': command.operationId,
+        },
+        body: JSON.stringify({
+          ...command,
+          title: command.title.trim(),
+          body: command.body.trim(),
+        }),
+      });
+      const result = await readJson(response);
+      if (!response.ok) {
+        const error: Record<string, unknown> =
+          record(result) && record(result.error) ? result.error : {};
+        throw new ResourceApiError(
+          typeof error.code === 'string' ? error.code : 'UPSTREAM_HTTP_ERROR',
+          'Notification dispatch was not confirmed',
+          response.status >= 500 || response.status === 429,
+          response.status,
+          typeof error.traceId === 'string' ? error.traceId : undefined,
+        );
+      }
+      if (
+        !record(result) ||
+        result.operationId !== command.operationId ||
+        result.sourceModule !== command.sourceModule ||
+        result.sourceId !== command.sourceId ||
+        !Number.isSafeInteger(result.deliveredCount) ||
+        Number(result.deliveredCount) < 0 ||
+        !Array.isArray(result.skippedRecipientIds) ||
+        !result.skippedRecipientIds.every(
+          (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 100,
+        )
+      ) {
+        throw new ResourceApiError(
+          'INVALID_UPSTREAM_RESPONSE',
+          'Notification dispatch result does not match command',
+          true,
+          response.status,
+        );
+      }
+      return result as unknown as NotificationDispatchResult;
+    } catch (error: unknown) {
+      if (error instanceof ResourceApiError) throw error;
+      throw new ResourceApiError(
+        controller.signal.aborted ? 'NOTIFICATION_SYNC_TIMEOUT' : 'NOTIFICATION_SYNC_UNAVAILABLE',
+        'Notification delivery outcome is unknown; retry the persisted outbox command',
+        true,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async getUserContext(userAuthorization: string): Promise<UserContext> {

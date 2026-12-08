@@ -378,3 +378,105 @@ test('oversized maintenance context is rejected before accepting upstream facts'
     },
   );
 });
+
+const notificationCommand = {
+  operationId: 'c34e95f3-c87a-4b40-8a58-0f4f5c7999ab',
+  sourceModule: 'M3' as const,
+  sourceId: 'work-order-1',
+  eventKey: 'm3:work-order-1:escalation:RESPONSE:1',
+  recipientIds: ['manager-1', 'disabled-1'],
+  title: '维修工单超时升级',
+  body: '教室 A101 报修工单已超过响应时限，请及时处理。',
+};
+
+test('internal notification dispatch sends service credentials, validates result and blocks redirects', async () => {
+  const responseBody = {
+    operationId: notificationCommand.operationId,
+    sourceModule: 'M3',
+    sourceId: 'work-order-1',
+    deliveredCount: 1,
+    skippedRecipientIds: ['disabled-1'],
+  };
+  await withServer(
+    (req, res) => {
+      assert.equal(req.method, 'POST');
+      assert.equal(req.url, '/internal/v1/notifications');
+      assert.equal(req.headers.authorization, 'Bearer test-only-token');
+      assert.equal(req.headers['x-request-id'], notificationCommand.operationId);
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), notificationCommand);
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(responseBody));
+      });
+    },
+    async (baseUrl) => {
+      const client = new ResourceCoreClient({ baseUrl, serviceToken: () => 'test-only-token' });
+      assert.deepEqual(await client.dispatchNotifications(notificationCommand), responseBody);
+    },
+  );
+  await withServer(
+    (_req, res) => res.end(JSON.stringify({ ...responseBody, sourceId: 'other-order' })),
+    async (baseUrl) => {
+      const client = new ResourceCoreClient({ baseUrl, serviceToken: () => 'test-only-token' });
+      await assert.rejects(
+        client.dispatchNotifications(notificationCommand),
+        (error: unknown) =>
+          error instanceof ResourceApiError && error.code === 'INVALID_UPSTREAM_RESPONSE',
+      );
+    },
+  );
+  let targetCalls = 0;
+  await withServer(
+    (_req, res) => {
+      targetCalls++;
+      res.end('{}');
+    },
+    async (target) => {
+      await withServer(
+        (_req, res) => {
+          res.writeHead(307, { location: target });
+          res.end();
+        },
+        async (baseUrl) => {
+          const client = new ResourceCoreClient({ baseUrl, serviceToken: () => 'test-only-token' });
+          await assert.rejects(client.dispatchNotifications(notificationCommand), ResourceApiError);
+          assert.equal(targetCalls, 0);
+        },
+      );
+    },
+  );
+});
+
+test('internal notification dispatch rejects cross-module event keys and classifies HTTP errors', async () => {
+  const client = new ResourceCoreClient({
+    baseUrl: 'http://127.0.0.1:9',
+    serviceToken: () => 'test-only-token',
+  });
+  await assert.rejects(
+    client.dispatchNotifications({
+      ...notificationCommand,
+      eventKey: 'm1:booking-1:before',
+    }),
+    /Invalid internal notification/,
+  );
+  await withServer(
+    (_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: { code: 'BAD_REQUEST', message: 'invalid payload', traceId: 'trace-n1' },
+        }),
+      );
+    },
+    async (baseUrl) => {
+      const httpClient = new ResourceCoreClient({ baseUrl, serviceToken: () => 'test-only-token' });
+      await assert.rejects(
+        httpClient.dispatchNotifications(notificationCommand),
+        (error: unknown) =>
+          error instanceof ResourceApiError && error.status === 400 && !error.retryable,
+      );
+    },
+  );
+});

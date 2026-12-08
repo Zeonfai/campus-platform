@@ -2,18 +2,26 @@ import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@ne
 import { ConfigService } from '@nestjs/config';
 import { ResourceApiError } from '@campus/contracts';
 import { randomUUID } from 'node:crypto';
-import type { M3Outbox } from '../../generated/prisma/client.js';
+import type { M3NotificationOutbox, M3Outbox } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../platform/prisma.service.js';
 import { MaintenanceGateway } from './resource.gateway.js';
 import {
   audit,
   bump,
+  enqueueNotification,
+  formatShanghai,
   json,
   lock,
   recipientIds,
   withWorkOrder,
   type WorkOrderRow,
 } from './m3.service.js';
+
+const stageLabels: Record<'RESPONSE' | 'REPAIR' | 'ACCEPTANCE', string> = {
+  RESPONSE: '响应派单',
+  REPAIR: '维修处理',
+  ACCEPTANCE: '完工验收',
+};
 
 @Injectable()
 export class M3Worker implements OnModuleInit, OnModuleDestroy {
@@ -58,6 +66,11 @@ export class M3Worker implements OnModuleInit, OnModuleDestroy {
       const row = await this.claim();
       if (!row) break;
       await this.dispatch(row);
+    }
+    for (let count = 0; count < 4; count++) {
+      const row = await this.claimNotification();
+      if (!row) break;
+      await this.dispatchNotification(row);
     }
     this.reportedFailure = false;
   }
@@ -116,6 +129,13 @@ export class M3Worker implements OnModuleInit, OnModuleDestroy {
             deadlineAt,
             recipientIds: json(recipients),
           },
+        });
+        await enqueueNotification(tx, {
+          workOrderId: a.id,
+          eventKey: `m3:${a.id}:escalation:${stage}:${round}`,
+          recipientIds: recipients,
+          title: `维修工单超时升级（${stageLabels[stage]}）`,
+          body: `教室 ${a.roomId}（${a.category}）超过${stageLabels[stage]}期限（${formatShanghai(deadlineAt)}），已触发第 ${round} 轮超时升级。超时升级不会自动解除已确认的维修封锁。工单编号：${a.id}`,
         });
         await audit(tx, a.id, 'system-m3-worker', 'sla.escalated', {
           stage,
@@ -326,17 +346,27 @@ export class M3Worker implements OnModuleInit, OnModuleDestroy {
         },
       });
       const status = success ? (row.kind === 'BLOCK' ? 'IN_REPAIR' : 'CLOSED') : 'SYNC_FAILED';
+      const nextRevision = bump(a.revision);
       await tx.m3WorkOrder.update({
         where: { id: a.id },
         data: {
           status,
-          revision: bump(a.revision),
+          revision: nextRevision,
           syncError: code,
           ...(success && row.kind === 'BLOCK'
             ? { repairDeadlineAt: new Date(Date.now() + a.policy.repairMinutes * 60000) }
             : {}),
         },
       });
+      if (success && row.kind === 'RELEASE') {
+        await enqueueNotification(tx, {
+          workOrderId: a.id,
+          eventKey: `m3:${a.id}:closed:${nextRevision}`,
+          recipientIds: [a.reporterId],
+          title: '报修工单已验收关闭',
+          body: `教室 ${a.roomId}（${a.category}）维修已验收通过并确认解除本工单封锁，工单已关闭，您可在物业报修页面提交一次服务评价。工单编号：${a.id}`,
+        });
+      }
       await audit(
         tx,
         a.id,
@@ -347,6 +377,113 @@ export class M3Worker implements OnModuleInit, OnModuleDestroy {
           kind: row.kind,
           sourceRevision: row.workOrderRevision,
           status,
+          code,
+          attempts: row.attempts,
+        },
+      );
+    });
+  }
+  private async claimNotification(): Promise<M3NotificationOutbox | undefined> {
+    const token = randomUUID(),
+      now = new Date(),
+      until = new Date(+now + 30000);
+    const rows = await this.db.$queryRaw<M3NotificationOutbox[]>`
+   UPDATE "m3_notification_outbox" SET "state"='PROCESSING',"leaseToken"=${token}::uuid,"leasedUntil"=${until},"attempts"="attempts"+1
+   WHERE "operationId"=(SELECT "operationId" FROM "m3_notification_outbox"
+    WHERE ("state"='READY' AND "availableAt"<=${now}) OR ("state"='PROCESSING' AND "leasedUntil"<=${now})
+    ORDER BY "availableAt","createdAt","operationId" FOR UPDATE SKIP LOCKED LIMIT 1)
+   RETURNING *`;
+    return rows[0];
+  }
+  private async dispatchNotification(row: M3NotificationOutbox): Promise<void> {
+    const recipients = recipientIds(row.recipientIds);
+    if (!recipients.length) {
+      await this.finishNotification(row, true, null, false, 0, 0);
+      return;
+    }
+    try {
+      const client = this.resources.requireClient();
+      const result = await client.dispatchNotifications({
+        operationId: row.operationId,
+        sourceModule: 'M3',
+        sourceId: row.workOrderId,
+        eventKey: row.eventKey,
+        recipientIds: recipients,
+        title: row.title,
+        body: row.body,
+      });
+      await this.finishNotification(
+        row,
+        true,
+        null,
+        false,
+        result.deliveredCount,
+        result.skippedRecipientIds.length,
+      );
+    } catch (error) {
+      const code =
+        error instanceof ResourceApiError && /^[A-Z0-9_]{1,100}$/.test(error.code)
+          ? error.code
+          : 'NOTIFICATION_SYNC_UNAVAILABLE';
+      const retry =
+        error instanceof ResourceApiError ? error.retryable && error.status !== 501 : true;
+      await this.finishNotification(row, false, code, retry, null, null);
+    }
+  }
+  private async finishNotification(
+    row: M3NotificationOutbox,
+    success: boolean,
+    code: string | null,
+    retry: boolean,
+    deliveredCount: number | null,
+    skippedCount: number | null,
+  ): Promise<void> {
+    await this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "operationId" FROM "m3_notification_outbox" WHERE "operationId"=${row.operationId}::uuid FOR UPDATE`;
+      const active = await tx.m3NotificationOutbox.findUnique({
+        where: { operationId: row.operationId },
+      });
+      if (!active || active.state !== 'PROCESSING' || active.leaseToken !== row.leaseToken) return;
+      const slowDelay = Number(this.config.get<string>('M3_RELEASE_RETRY_DELAY_MS') ?? 300000);
+      if (!success && retry) {
+        const delay =
+          row.attempts >= 24
+            ? slowDelay
+            : Math.min(60000, 5000 * 2 ** Math.min(row.attempts - 1, 4));
+        await tx.m3NotificationOutbox.update({
+          where: { operationId: row.operationId },
+          data: {
+            state: 'READY',
+            availableAt: new Date(Date.now() + delay),
+            lastError: code,
+            leaseToken: null,
+            leasedUntil: null,
+          },
+        });
+        return;
+      }
+      await tx.m3NotificationOutbox.update({
+        where: { operationId: row.operationId },
+        data: {
+          state: success ? 'SUCCEEDED' : 'FAILED',
+          deliveredCount,
+          skippedCount,
+          lastError: code,
+          finishedAt: new Date(),
+          leaseToken: null,
+          leasedUntil: null,
+        },
+      });
+      await audit(
+        tx,
+        row.workOrderId,
+        'system-m3-worker',
+        success ? 'notification.delivered' : 'notification.failed',
+        {
+          operationId: row.operationId,
+          eventKey: row.eventKey,
+          deliveredCount,
+          skippedCount,
           code,
           attempts: row.attempts,
         },

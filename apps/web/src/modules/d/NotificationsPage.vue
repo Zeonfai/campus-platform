@@ -84,7 +84,7 @@ onUnmounted(clear);
   <header class="page-header">
     <p class="eyebrow">MY NOTIFICATIONS</p>
     <h1>我的通知</h1>
-    <p>查看预约提醒与超时处理消息。当前提供站内通知，邮件和微信尚未接入。</p>
+    <p>查看预约提醒、超时处理与物业维修站内通知。当前提供站内通知，邮件和微信尚未接入。</p>
   </header>
   <p v-if="error" role="alert" class="form-error">{{ error }}</p>
   <button class="secondary-button" :disabled="busy" @click="load()">刷新通知</button>

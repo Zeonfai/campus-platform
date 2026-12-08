@@ -15,3 +15,5 @@
 允许的常规修改：本目录、本模块前端目录、本模块行为测试。公共契约、服务级 Prisma schema/迁移、身份授权和公共运行配置需先与负责人协调并说明影响；本轮默认政策已获用户授权采用推荐规则，不伪称全组批准；新增政策或环境操作继续记录依据和授权边界。
 
 每次任务先列需求 ID、业务状态、失败场景和允许修改路径。验证包含相关越权、并发、重试及时间边界。数据库/HTTP 集成不得 mock 掉核心逻辑。记录真实结果；人工验收后才提交，冲突交由人处理。
+
+2026-12-08 增量更新：已追加 `20261208000100_m3_notification_outbox`（`workflow` 共 4 迁移 / 15 表）并接入 D 内部通知接口 `POST /internal/v1/notifications`（严格绑定 `M3_SERVICE_TOKEN` 与 `m3:` 命名空间），实现报修/派单/完工/验收驳回/关闭与 SLA 超时升级的持久化站内通知投递与重试去重；前端补齐 `MaintenancePolicyPanel.vue`（SLA 政策新建/编辑与 409 草稿冻结）及 `/work-orders` 同步诊断与进度展示，新增 `docs/experience-m3-operations.md` 与 14 组 `test:workorders` 验证（见 `docs/verification/2026-12-08-m3-enhancement.md`）。外部邮件/微信渠道仍未接入。

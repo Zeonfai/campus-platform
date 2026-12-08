@@ -29,7 +29,7 @@ try {
   const count = (
     await db.query('SELECT count(*)::int AS n FROM pg_tables WHERE schemaname=$1', [schema])
   ).rows[0].n;
-  assert.equal(count, 14);
+  assert.equal(count, 15);
   await db.query('SET search_path TO public');
   const tables = [
     'wf_service_metadata',

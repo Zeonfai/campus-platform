@@ -29,7 +29,7 @@ try {
   const count = (
     await db.query('SELECT count(*)::int AS n FROM pg_tables WHERE schemaname=$1', [schema])
   ).rows[0].n;
-  assert.equal(count, 14);
+  assert.equal(count, 15);
   await db.query('SET search_path TO public');
   const tables = [
     'wf_service_metadata',
@@ -46,6 +46,7 @@ try {
     'm3_outbox',
     'm3_audit_event',
     'm3_escalation',
+    'm3_notification_outbox',
   ];
   async function snapshot() {
     const result = {};
@@ -75,7 +76,7 @@ try {
     'Migrations and seeds preserve existing policies and business records',
   );
   console.log(
-    `PASS: ${migrations.length} workflow migrations replayed into an owned empty schema (${count} tables), repeated seed preserved all fourteen M2/M3 tables.`,
+    `PASS: ${migrations.length} workflow migrations replayed into an owned empty schema (${count} tables), repeated seed preserved all fifteen M2/M3 tables.`,
   );
 } finally {
   try {

@@ -162,6 +162,7 @@ model M3WorkOrder {
   outbox                 M3Outbox[]
   events                 M3AuditEvent[]
   escalations            M3Escalation[]
+  notifications          M3NotificationOutbox[]
 
   @@index([reporterId, id])
   @@index([assigneeId, id])
@@ -244,4 +245,28 @@ model M3Escalation {
 
   @@unique([workOrderId, stage, round])
   @@map("m3_escalation")
+}
+
+model M3NotificationOutbox {
+  operationId    String      @id @db.Uuid
+  workOrderId    String      @db.Uuid
+  eventKey       String      @unique @db.VarChar(160)
+  recipientIds   Json
+  title          String      @db.VarChar(200)
+  body           String      @db.VarChar(1000)
+  state          String      @default("READY") @db.VarChar(20)
+  attempts       Int         @default(0)
+  availableAt    DateTime    @default(now()) @db.Timestamptz(3)
+  leaseToken     String?     @db.Uuid
+  leasedUntil    DateTime?   @db.Timestamptz(3)
+  deliveredCount Int?
+  skippedCount   Int?
+  lastError      String?     @db.VarChar(100)
+  createdAt      DateTime    @default(now()) @db.Timestamptz(3)
+  finishedAt     DateTime?   @db.Timestamptz(3)
+  workOrder      M3WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  @@index([state, availableAt])
+  @@index([workOrderId, createdAt])
+  @@map("m3_notification_outbox")
 }

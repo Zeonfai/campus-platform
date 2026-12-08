@@ -3,10 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { components } from '@campus/contracts/api';
 import { PublicApiError, useSession } from '../d/session';
+import MaintenancePolicyPanel from './MaintenancePolicyPanel.vue';
 
 type WorkOrder = components['schemas']['WorkOrder'];
 type Policy = components['schemas']['MaintenancePolicy'];
 type Room = components['schemas']['Room'];
+type DirectoryUser = components['schemas']['User'];
 type View = 'mine' | 'managed' | 'assigned';
 type Action = 'assign' | 'start' | 'complete' | 'accept' | 'cancel' | 'rating';
 
@@ -18,6 +20,9 @@ const canCreate = computed(() => has('m3.work-orders.create'));
 const canManage = computed(() => ['m3.dispatch', 'm3.accept', 'm3.cancel'].some(has));
 const canRepair = computed(() => has('m3.repair'));
 const canReadPolicies = computed(() => has('m3.policies.read') || has('m3.policies.write'));
+const canWritePolicies = computed(() => has('m3.policies.write'));
+const canPickUsers = computed(() => has('m3.dispatch') && has('d.users.read'));
+
 const roomId = ref('');
 const category = ref('');
 const description = ref('');
@@ -28,12 +33,16 @@ const roomBusy = ref(false);
 const policies = ref<Policy[]>([]);
 const policyCursor = ref<string | null>(null);
 const policyBusy = ref(false);
+const directoryUsers = ref<DirectoryUser[]>([]);
+const userCursor = ref<string | null>(null);
+const userBusy = ref(false);
 const view = ref<View>('mine');
 const statusFilter = ref('');
 const orders = ref<WorkOrder[]>([]);
 const cursor = ref<string | null>(null);
 const listBusy = ref(false);
 const detailBusy = ref(false);
+const detailStale = ref(false);
 const saving = ref(false);
 const selectedId = ref<string>();
 const selected = ref<WorkOrder>();
@@ -51,6 +60,8 @@ const keys = new Map<string, string>();
 let generation = 0;
 let listRequest = 0;
 let detailRequest = 0;
+let pollTimer: ReturnType<typeof setInterval> | undefined;
+let pollCount = 0;
 
 const states: Record<WorkOrder['status'], string> = {
   NEW: '等待派单',
@@ -76,12 +87,48 @@ const actions: Record<string, string> = {
   'resource.command_failed': '资源变更未确认',
   'resource.recovery_scheduled': '已安排资源同步恢复',
   'sla.escalated': '超过处理时限，已升级',
+  'notification.delivered': '站内通知已送达',
+  'notification.failed': '站内通知投递失败',
 };
 const stages: Record<string, string> = {
   RESPONSE: '响应派单',
   REPAIR: '维修处理',
   ACCEPTANCE: '完工验收',
 };
+const commandKinds: Record<string, string> = {
+  BLOCK: '整室维修封锁',
+  RELEASE: '解除维修封锁',
+};
+const lifecycleSteps = [
+  { key: 'report', label: '1. 提交报修' },
+  { key: 'assign', label: '2. 派单指派' },
+  { key: 'repair', label: '3. 封锁维修' },
+  { key: 'accept', label: '4. 完工待验' },
+  { key: 'close', label: '5. 释放关闭' },
+] as const;
+
+const activeStepIndex = computed(() => {
+  switch (selected.value?.status) {
+    case 'NEW':
+      return 0;
+    case 'ASSIGNED':
+    case 'SYNC_FAILED':
+      return 1;
+    case 'BLOCK_PENDING':
+    case 'IN_REPAIR':
+      return 2;
+    case 'AWAITING_ACCEPTANCE':
+      return 3;
+    case 'RELEASE_PENDING':
+    case 'CLOSED':
+      return 4;
+    default:
+      return -1;
+  }
+});
+const isPendingSync = computed(() =>
+  ['BLOCK_PENDING', 'RELEASE_PENDING'].includes(selected.value?.status ?? ''),
+);
 const escalationEvents = computed(
   () => selected.value?.events.filter((event) => event.action === 'sla.escalated') ?? [],
 );
@@ -116,12 +163,39 @@ const showRating = computed(
     selected.value?.status === 'CLOSED' &&
     selected.value.rating === null,
 );
+const enabledDirectoryUsers = computed(() => directoryUsers.value.filter((item) => item.enabled));
+
+function stopPoll(): void {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = undefined;
+  }
+  pollCount = 0;
+}
+
+function syncPollState(): void {
+  if (!session.loggedIn || !selectedId.value || !isPendingSync.value) {
+    stopPoll();
+    return;
+  }
+  if (pollTimer) return;
+  pollCount = 0;
+  pollTimer = setInterval(() => {
+    if (!session.loggedIn || !selectedId.value || !isPendingSync.value || pollCount >= 15) {
+      stopPoll();
+      return;
+    }
+    if (saving.value || detailBusy.value) return;
+    pollCount++;
+    void loadDetail(selectedId.value, true);
+  }, 3000);
+}
 
 function showError(failure: unknown, write = false): void {
   if (failure instanceof PublicApiError) {
     error.value =
       failure.status === 409
-        ? '工单已变化或提交内容发生冲突，请刷新详情后再操作'
+        ? '工单已变化或提交内容发生冲突；当前输入已保留，操作按钮已停用，请先点击“刷新详情”核对最新状态与版本后再操作。'
         : failure.status === 422
           ? '当前阶段无法执行此操作，请刷新工单详情'
           : write && failure.status >= 500
@@ -133,6 +207,28 @@ function showError(failure: unknown, write = false): void {
       : '暂时无法连接服务，请重试';
   }
 }
+
+function syncErrorHint(code: string, status: WorkOrder['status']): string {
+  switch (code) {
+    case 'FORBIDDEN':
+      return status === 'RELEASE_PENDING'
+        ? '原验收执行人当前已停用或失去对应权限，释放补偿将保持挂起；须由管理员在“公共管理”恢复其合法资格后由系统自动补偿，不得绕过权限。'
+        : '执行人当前不具备该教室对应维修权限或账号已停用，请在恢复合法资格后重试。';
+    case 'RESOURCE_CONFLICT':
+      return '资源内核返回冲突（可能来源已变化或版本不匹配），请刷新详情并结合“预约管理与规则”核对占用来源。';
+    case 'SOURCE_STATE_MISMATCH':
+      return '资源内核当前状态与工单预期不一致，请刷新详情并核对教室占用来源记录。';
+    case 'RESOURCE_SYNC_TIMEOUT':
+    case 'RESOURCE_SYNC_UNAVAILABLE':
+    case 'DEPENDENCY_UNAVAILABLE':
+      return '跨服务同步暂未得到确认，后台 outbox 会保留原操作标识持续重试，请稍后刷新进度。';
+    default:
+      return status === 'SYNC_FAILED'
+        ? '本次维修封锁已明确未确认；历史失败记录已保留，当前有效维修人员可重新发起高版本封锁请求。'
+        : '后台同步仍需确认，请稍后刷新进度；尚未确认封锁前不得开始维修，尚未确认释放前不会关闭工单。';
+  }
+}
+
 function format(value: string | null): string {
   if (!value) return '尚未开始计时';
   return new Intl.DateTimeFormat('zh-CN', {
@@ -145,10 +241,21 @@ function format(value: string | null): string {
     hour12: false,
   }).format(new Date(value));
 }
+
 function roomName(id: string): string {
   const room = rooms.value.find((item) => item.id === id);
   return room ? `${room.code} · ${room.name}` : id;
 }
+
+function policySnapshotLabel(item: WorkOrder): string {
+  const found = policies.value.find((policy) => policy.id === item.policyId);
+  if (!found) return `${item.policyId} · 冻结快照 v${item.policyRevision}`;
+  if (found.revision === item.policyRevision) {
+    return `${found.name}（${item.policyId}） · 冻结快照 v${item.policyRevision}`;
+  }
+  return `${item.policyId} · 冻结快照 v${item.policyRevision}（当前最新：${found.name} v${found.revision}）`;
+}
+
 function eventDetail(event: WorkOrder['events'][number]): string {
   const data = event.data;
   const parts: string[] = [];
@@ -156,7 +263,16 @@ function eventDetail(event: WorkOrder['events'][number]): string {
   if (typeof data.comment === 'string') parts.push(data.comment);
   if (typeof data.assigneeName === 'string') parts.push(`维修人员：${data.assigneeName}`);
   else if (typeof data.assigneeId === 'string') parts.push(`维修人员：${data.assigneeId}`);
+  if (typeof data.previousAssigneeId === 'string') {
+    parts.push(`原维修人员：${data.previousAssigneeId}`);
+  }
+  if (typeof data.round === 'number') parts.push(`第 ${data.round} 轮维修`);
   if (typeof data.score === 'number') parts.push(`评分：${data.score} / 5`);
+  if (typeof data.kind === 'string') parts.push(commandKinds[data.kind] ?? data.kind);
+  if (typeof data.code === 'string') parts.push(`错误码：${data.code}`);
+  if (typeof data.attempts === 'number' && data.attempts > 1) {
+    parts.push(`第 ${data.attempts} 次尝试`);
+  }
   if (event.action === 'sla.escalated') {
     if (typeof data.stage === 'string') parts.push(stages[data.stage] ?? data.stage);
     if (typeof data.deadlineAt === 'string') parts.push(`处理期限：${format(data.deadlineAt)}`);
@@ -165,8 +281,19 @@ function eventDetail(event: WorkOrder['events'][number]): string {
       parts.push(recipients.length ? `升级接收人：${recipients.join('、')}` : '暂无可用升级接收人');
     }
   }
+  if (event.action === 'notification.delivered') {
+    if (typeof data.deliveredCount === 'number') parts.push(`送达 ${data.deliveredCount} 人`);
+    if (typeof data.skippedCount === 'number' && data.skippedCount > 0) {
+      parts.push(`跳过停用/无效账号 ${data.skippedCount} 人`);
+    }
+    if (typeof data.eventKey === 'string') parts.push(`事件键：${data.eventKey}`);
+  }
+  if (event.action === 'notification.failed' && typeof data.eventKey === 'string') {
+    parts.push(`事件键：${data.eventKey}`);
+  }
   return parts.join(' · ');
 }
+
 function mergeItems(previous: WorkOrder[], incoming: WorkOrder[]): WorkOrder[] {
   const result = new Map(previous.map((item) => [item.id, item]));
   for (const item of incoming) {
@@ -175,6 +302,7 @@ function mergeItems(previous: WorkOrder[], incoming: WorkOrder[]): WorkOrder[] {
   }
   return [...result.values()];
 }
+
 async function loadRooms(more = false): Promise<void> {
   if (roomBusy.value) return;
   const version = generation;
@@ -194,6 +322,27 @@ async function loadRooms(more = false): Promise<void> {
     if (version === generation) roomBusy.value = false;
   }
 }
+
+async function loadDirectoryUsers(more = false): Promise<void> {
+  if (userBusy.value || !canPickUsers.value) return;
+  const version = generation;
+  userBusy.value = true;
+  try {
+    const query = new URLSearchParams({ limit: '100' });
+    if (more && userCursor.value) query.set('cursor', userCursor.value);
+    const result = await session.request<components['schemas']['UserPage']>(
+      `/api/v1/users?${query}`,
+    );
+    if (version !== generation) return;
+    directoryUsers.value = more ? [...directoryUsers.value, ...result.items] : result.items;
+    userCursor.value = result.nextCursor;
+  } catch {
+    // Optional helper only; dispatchers can always input assigneeId manually.
+  } finally {
+    if (version === generation) userBusy.value = false;
+  }
+}
+
 async function loadPolicies(more = false): Promise<void> {
   if (policyBusy.value || !canReadPolicies.value) return;
   const version = generation;
@@ -213,6 +362,7 @@ async function loadPolicies(more = false): Promise<void> {
     if (version === generation) policyBusy.value = false;
   }
 }
+
 async function loadOrders(more = false): Promise<void> {
   const version = generation;
   const request = ++listRequest;
@@ -233,10 +383,11 @@ async function loadOrders(more = false): Promise<void> {
     if (version === generation && request === listRequest) listBusy.value = false;
   }
 }
-async function loadDetail(id: string): Promise<void> {
+
+async function loadDetail(id: string, silent = false): Promise<void> {
   const version = generation;
   const request = ++detailRequest;
-  detailBusy.value = true;
+  if (!silent) detailBusy.value = true;
   try {
     const result = await session.request<WorkOrder>(
       `/api/v1/work-orders/${encodeURIComponent(id)}`,
@@ -245,21 +396,25 @@ async function loadDetail(id: string): Promise<void> {
     if (!selected.value || selected.value.id !== id || selected.value.revision <= result.revision) {
       selected.value = result;
     }
+    if (!silent) detailStale.value = false;
     const previous = orders.value.find((item) => item.id === id);
     if (previous && previous.revision <= result.revision) {
       orders.value = orders.value.map((item) => (item.id === id ? result : item));
     }
+    syncPollState();
   } catch (failure) {
-    if (version === generation && request === detailRequest) {
+    if (version === generation && request === detailRequest && !silent) {
       if (failure instanceof PublicApiError && [403, 404].includes(failure.status)) {
         selected.value = undefined;
+        stopPoll();
       }
       showError(failure);
     }
   } finally {
-    if (version === generation && request === detailRequest) detailBusy.value = false;
+    if (version === generation && request === detailRequest && !silent) detailBusy.value = false;
   }
 }
+
 function clearActionInputs(): void {
   assigneeId.value = '';
   assignmentReason.value = '';
@@ -270,8 +425,11 @@ function clearActionInputs(): void {
   ratingScore.value = 5;
   ratingComment.value = '';
 }
+
 function openDetail(item: WorkOrder): void {
+  stopPoll();
   selectedId.value = item.id;
+  detailStale.value = false;
   if (
     !selected.value ||
     selected.value.id !== item.id ||
@@ -283,6 +441,7 @@ function openDetail(item: WorkOrder): void {
   error.value = '';
   void loadDetail(item.id);
 }
+
 async function write(path: string, body: unknown): Promise<WorkOrder> {
   const intent = JSON.stringify([path, body]);
   let key = keys.get(intent);
@@ -298,6 +457,7 @@ async function write(path: string, body: unknown): Promise<WorkOrder> {
   keys.delete(intent);
   return result;
 }
+
 async function submitReport(): Promise<void> {
   if (saving.value || !canCreate.value) return;
   if (!roomId.value || !category.value.trim() || !description.value.trim()) {
@@ -320,6 +480,7 @@ async function submitReport(): Promise<void> {
     description.value = '';
     selectedId.value = result.id;
     selected.value = undefined;
+    detailStale.value = false;
     clearActionInputs();
     notice.value = '报修已提交，请查看派单与处理进度';
     await Promise.all([loadOrders(), loadDetail(result.id)]);
@@ -329,9 +490,14 @@ async function submitReport(): Promise<void> {
     if (version === generation) saving.value = false;
   }
 }
+
 async function perform(action: Action, accepted?: boolean): Promise<void> {
   const item = selected.value;
   if (saving.value || detailBusy.value || !item) return;
+  if (detailStale.value) {
+    error.value = '工单版本已变更，请先点击“刷新详情”载入最新状态后再提交。';
+    return;
+  }
   const actionEnabled: Record<Action, boolean> = {
     assign: showAssignment.value,
     start: showStart.value,
@@ -399,9 +565,9 @@ async function perform(action: Action, accepted?: boolean): Promise<void> {
     await write(`/api/v1/work-orders/${encodeURIComponent(item.id)}/${action}`, body);
     if (version !== generation) return;
     const messages: Record<Action, string> = {
-      assign: '派单已保存，请查看当前负责人与最新进度',
-      start: '开始维修请求已保存；确认封锁后才会显示“维修中”',
-      complete: '完工说明已保存，验收完成前教室仍保持维修封锁',
+      assign: '派单已保存，系统已排队向维修人员发送站内通知',
+      start: '开始维修请求已保存；确认整室封锁后才会显示“维修中”',
+      complete: '完工说明已保存，验收确认恢复前教室仍保持维修封锁',
       accept: accepted
         ? '验收意见已保存；显示“已关闭”后才表示本工单封锁释放已确认'
         : '验收未通过，工单继续维修，教室仍保持封锁',
@@ -413,38 +579,53 @@ async function perform(action: Action, accepted?: boolean): Promise<void> {
     // Write receipts can be historical. Only GET updates the visible current state.
     await Promise.all([loadOrders(), loadDetail(item.id)]);
   } catch (failure) {
-    if (version === generation) showError(failure, true);
+    if (version === generation) {
+      if (failure instanceof PublicApiError && failure.status === 409) {
+        detailStale.value = true;
+        void loadOrders();
+      }
+      showError(failure, true);
+    }
   } finally {
     if (version === generation) saving.value = false;
   }
 }
+
 async function refresh(): Promise<void> {
   error.value = '';
   await Promise.all([loadOrders(), ...(selectedId.value ? [loadDetail(selectedId.value)] : [])]);
 }
+
 watch([view, statusFilter], () => {
+  stopPoll();
   orders.value = [];
   cursor.value = null;
   selectedId.value = undefined;
   selected.value = undefined;
+  detailStale.value = false;
   clearActionInputs();
   notice.value = '';
   detailRequest++;
   detailBusy.value = false;
   if (session.loggedIn) void loadOrders();
 });
+
 watch(
   () => session.loggedIn,
   (loggedIn) => {
     if (loggedIn) return;
+    stopPoll();
     generation++;
     listRequest++;
     detailRequest++;
     orders.value = [];
     rooms.value = [];
     policies.value = [];
+    directoryUsers.value = [];
+    userCursor.value = null;
     selected.value = undefined;
     selectedId.value = undefined;
+    detailStale.value = false;
     keys.clear();
     category.value = '';
     description.value = '';
@@ -452,14 +633,22 @@ watch(
     void router.replace('/login');
   },
 );
+
 onMounted(() => {
   if (!session.loggedIn) {
     void router.replace('/login');
     return;
   }
-  void Promise.all([loadRooms(), loadPolicies(), loadOrders()]);
+  void Promise.all([
+    loadRooms(),
+    loadPolicies(),
+    loadOrders(),
+    ...(canPickUsers.value ? [loadDirectoryUsers()] : []),
+  ]);
 });
+
 onBeforeUnmount(() => {
+  stopPoll();
   generation++;
   keys.clear();
 });
@@ -469,10 +658,10 @@ onBeforeUnmount(() => {
   <header class="page-header">
     <p class="eyebrow">MAINTENANCE WORK ORDERS</p>
     <h1>物业报修</h1>
-    <p>提交故障，跟踪派单、维修与验收。所有时间按北京时间显示。</p>
+    <p>提交故障，跟踪派单、维修与验收，并管理维修 SLA 时限政策。所有时间按北京时间显示。</p>
   </header>
   <p class="notice">
-    维修封锁确认后才能开始维修；完工须通过验收并确认恢复后才关闭工单。超时会升级处理，已确认的维修封锁不会自动解除。
+    维修封锁确认后才能开始维修；完工须通过独立验收并确认恢复后才关闭工单。关键节点与超时升级会通过站内通知送达相关人员（外部邮件/微信尚未接入），已确认的维修封锁不会因超时自动解除。
   </p>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
   <p v-if="notice" role="status">{{ notice }}</p>
@@ -504,7 +693,7 @@ onBeforeUnmount(() => {
         <select v-model="policyId" :disabled="saving || policyBusy">
           <option value="">默认处理政策</option>
           <option v-for="policy in policies" :key="policy.id" :value="policy.id">
-            {{ policy.name }}
+            {{ policy.name }}（v{{ policy.revision }}）
           </option>
         </select>
       </label>
@@ -584,12 +773,14 @@ onBeforeUnmount(() => {
     <article v-for="item in orders" :key="item.id" class="booking-row">
       <div>
         <strong>{{ roomName(item.roomId) }} · {{ states[item.status] }}</strong>
-        <p>{{ item.category }} · {{ format(item.createdAt) }}</p>
+        <p>{{ item.category }} · {{ format(item.createdAt) }} · 版本 v{{ item.revision }}</p>
         <p class="work-order-text">{{ item.description }}</p>
         <p v-if="item.assigneeId" class="muted">
           维修人员：{{ item.assigneeName ?? item.assigneeId }}
         </p>
-        <p v-if="item.syncError" class="form-error">资源同步尚待确认，请打开详情查看。</p>
+        <p v-if="item.syncError" class="form-error">
+          资源同步尚待确认（{{ item.syncError }}），请打开详情查看诊断与恢复说明。
+        </p>
       </div>
       <button class="secondary-button" :disabled="saving" @click="openDetail(item)">
         查看详情
@@ -618,13 +809,42 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="detailBusy" class="muted">正在获取最新工单…</p>
     <template v-if="selected">
+      <ol
+        v-if="selected.status !== 'CANCELLED'"
+        class="work-order-stepper"
+        aria-label="工单流程进度"
+      >
+        <li
+          v-for="(step, idx) in lifecycleSteps"
+          :key="step.key"
+          :class="{
+            done: idx < activeStepIndex || selected.status === 'CLOSED',
+            current: idx === activeStepIndex && selected.status !== 'CLOSED',
+          }"
+        >
+          {{ step.label }}
+        </li>
+      </ol>
+      <p v-if="isPendingSync" class="notice" role="status">
+        后台正在经 HTTP 向资源内核确认{{
+          selected.status === 'BLOCK_PENDING' ? '整室维修封锁' : '解除本工单封锁'
+        }}，页面会每 3 秒自动刷新进度（也可随时手动点击“刷新详情”）。
+      </p>
+      <p v-if="detailStale" class="form-error" role="alert">
+        检测到工单版本已发生变化（409
+        冲突）。当前表单输入已保留供核对，请点击上方“刷新详情”获取最新状态后再执行操作。
+      </p>
       <dl class="work-order-details">
         <dt>状态</dt>
-        <dd>{{ states[selected.status] }}</dd>
+        <dd>{{ states[selected.status] }}（版本 v{{ selected.revision }}）</dd>
         <dt>工单编号</dt>
         <dd>{{ selected.id }}</dd>
         <dt>教室</dt>
         <dd>{{ roomName(selected.roomId) }}</dd>
+        <dt>所属院系</dt>
+        <dd>{{ selected.departmentId ?? '公共教室 / 未指定院系' }}</dd>
+        <dt>适用政策</dt>
+        <dd>{{ policySnapshotLabel(selected) }}</dd>
         <dt>故障类别</dt>
         <dd>{{ selected.category }}</dd>
         <dt>故障描述</dt>
@@ -644,23 +864,26 @@ onBeforeUnmount(() => {
         <dt>最近更新</dt>
         <dd>{{ format(selected.updatedAt) }}</dd>
       </dl>
-      <p v-if="selected.syncError" class="notice" role="status">
-        资源同步仍需处理（{{
-          selected.syncError
-        }}）。请刷新进度；尚未确认封锁时不得开始维修，尚未确认释放时不会关闭工单。
-      </p>
+      <div v-if="selected.syncError" class="notice sync-warning" role="status">
+        <strong>资源同步诊断（{{ selected.syncError }}）</strong>
+        <p>{{ syncErrorHint(selected.syncError, selected.status) }}</p>
+      </div>
       <p
-        v-if="['IN_REPAIR', 'AWAITING_ACCEPTANCE', 'RELEASE_PENDING'].includes(selected.status)"
+        v-if="
+          ['BLOCK_PENDING', 'IN_REPAIR', 'AWAITING_ACCEPTANCE', 'RELEASE_PENDING'].includes(
+            selected.status,
+          )
+        "
         class="muted"
       >
-        本工单恢复只解除本次维修封锁；同一教室仍可能有其他维修、预约或整室占用。
+        维修封锁阻止新的预约与整室分配，但不会自动取消已有的个人预约或整室申请（受影响预约会在预约页面显示提示，签到受影响免记违约）；如需调整既有安排，请人工联系相关人员。本工单恢复只解除本次维修封锁，同一教室仍可能有其他维修、预约或整室占用。
       </p>
       <section v-if="escalationEvents.length" class="escalation-summary" aria-label="超时升级">
         <h3>超时升级记录</h3>
         <p v-for="event in escalationEvents" :key="event.id">
           {{ format(event.createdAt) }} · {{ eventDetail(event) }}
         </p>
-        <p class="muted">超时升级不会自动解除维修封锁。</p>
+        <p class="muted">超时升级已持久化并排队投递站内通知，不会自动解除已确认的维修封锁。</p>
       </section>
 
       <form
@@ -669,12 +892,36 @@ onBeforeUnmount(() => {
         @submit.prevent="perform('assign')"
       >
         <h3>{{ selected.assigneeId ? '重新指派维修人员' : '指派维修人员' }}</h3>
+        <label v-if="canPickUsers && enabledDirectoryUsers.length" for="repair-assignee-picker">
+          从启用账号快速选择（可选）
+          <select
+            id="repair-assignee-picker"
+            :value="assigneeId"
+            :disabled="saving || detailBusy || userBusy"
+            @change="assigneeId = ($event.target as HTMLSelectElement).value"
+          >
+            <option value="">手动输入或选择账号…</option>
+            <option v-for="user in enabledDirectoryUsers" :key="user.id" :value="user.id">
+              {{ user.displayName }}（{{ user.id }}）
+            </option>
+          </select>
+        </label>
+        <button
+          v-if="canPickUsers && userCursor"
+          type="button"
+          class="secondary-button"
+          :disabled="userBusy || saving"
+          @click="loadDirectoryUsers(true)"
+        >
+          加载更多候选账号
+        </button>
         <label for="repair-assignee">维修人员账号 ID</label>
         <input
           id="repair-assignee"
           v-model="assigneeId"
           maxlength="100"
           required
+          placeholder="填写维修人员账号 ID，如 demo-user-department-a"
           :disabled="saving || detailBusy"
           autocomplete="off"
         />
@@ -687,13 +934,20 @@ onBeforeUnmount(() => {
           required
           :disabled="saving || detailBusy"
         />
-        <button class="primary-button" :disabled="saving || detailBusy">保存派单</button>
+        <button class="primary-button" :disabled="saving || detailBusy || detailStale">
+          保存派单
+        </button>
         <p class="muted">
-          服务会核对维修人员是否启用、具备维修权限且能处理该教室；维修开始后不能直接转派。
+          服务会实时核对维修人员是否启用、具备 m3.repair
+          权限且覆盖该教室（公共教室不扩大院系管理范围）；维修开始后不能直接转派。
         </p>
       </form>
       <form v-if="showStart" class="work-order-action-form" @submit.prevent="perform('start')">
-        <h3>开始维修</h3>
+        <h3>
+          {{
+            selected.status === 'SYNC_FAILED' ? '重新请求封锁并开始维修（高版本重试）' : '开始维修'
+          }}
+        </h3>
         <label for="repair-start">维修说明</label>
         <textarea
           id="repair-start"
@@ -703,8 +957,16 @@ onBeforeUnmount(() => {
           required
           :disabled="saving || detailBusy"
         />
-        <button class="primary-button" :disabled="saving || detailBusy">请求封锁并开始维修</button>
-        <p class="muted">提交后先确认整室封锁；请等待状态变为“维修中”。</p>
+        <button class="primary-button" :disabled="saving || detailBusy || detailStale">
+          {{ selected.status === 'SYNC_FAILED' ? '发起高版本封锁请求' : '请求封锁并开始维修' }}
+        </button>
+        <p class="muted">
+          {{
+            selected.status === 'SYNC_FAILED'
+              ? '上次封锁已明确失败并保留审计记录；确认资格恢复后可发起更高版本的新封锁意图。'
+              : '提交后先经资源内核确认整室封锁；请等待状态变为“维修中”。'
+          }}
+        </p>
       </form>
       <form
         v-if="showCompletion"
@@ -721,8 +983,10 @@ onBeforeUnmount(() => {
           required
           :disabled="saving || detailBusy"
         />
-        <button class="primary-button" :disabled="saving || detailBusy">提交完工，等待验收</button>
-        <p class="muted">提交完工后教室仍封锁，须由具有相应权限的另一人验收。</p>
+        <button class="primary-button" :disabled="saving || detailBusy || detailStale">
+          提交完工，等待验收
+        </button>
+        <p class="muted">提交完工后教室仍封锁，须由具备验收权限的另一人独立验收。</p>
       </form>
       <form
         v-if="showAcceptance"
@@ -740,19 +1004,19 @@ onBeforeUnmount(() => {
           :disabled="saving || detailBusy"
         />
         <div class="work-order-actions">
-          <button class="primary-button" :disabled="saving || detailBusy">
+          <button class="primary-button" :disabled="saving || detailBusy || detailStale">
             验收通过并申请恢复
           </button>
           <button
             type="button"
             class="secondary-button"
-            :disabled="saving || detailBusy"
+            :disabled="saving || detailBusy || detailStale"
             @click="perform('accept', false)"
           >
             验收不通过，继续维修
           </button>
         </div>
-        <p class="muted">仅能验收管理范围内的工单，维修人员不能验收自己的维修结果。</p>
+        <p class="muted">仅能验收管理范围内的工单，实际维修人员不能验收自己的维修结果。</p>
       </form>
       <form
         v-if="showCancellation"
@@ -769,9 +1033,11 @@ onBeforeUnmount(() => {
           required
           :disabled="saving || detailBusy"
         />
-        <button class="secondary-button" :disabled="saving || detailBusy">取消本工单</button>
+        <button class="secondary-button" :disabled="saving || detailBusy || detailStale">
+          取消本工单
+        </button>
         <p class="muted">
-          仅报修人或管理范围内授权人员可在维修封锁前取消，维修开始后须按完工验收流程处理。
+          仅报修人或管理范围内授权人员可在发出维修封锁前取消，维修开始后须按完工验收流程处理，不可通过取消跳过安全验收。
         </p>
       </form>
       <form v-if="showRating" class="work-order-action-form" @submit.prevent="perform('rating')">
@@ -789,7 +1055,9 @@ onBeforeUnmount(() => {
           required
           :disabled="saving || detailBusy"
         />
-        <button class="primary-button" :disabled="saving || detailBusy">提交评价</button>
+        <button class="primary-button" :disabled="saving || detailBusy || detailStale">
+          提交评价
+        </button>
         <p class="muted">工单关闭后由报修人评价一次，提交后不能修改。</p>
       </form>
       <p v-if="selected.rating !== null" class="notice">
@@ -798,7 +1066,7 @@ onBeforeUnmount(() => {
 
       <section class="history" aria-label="工单历史">
         <h3>处理历史</h3>
-        <p class="muted">显示最近 100 条处理记录。</p>
+        <p class="muted">显示最近 100 条处理与通知投递记录。</p>
         <ol>
           <li v-for="event in selected.events" :key="event.id">
             <strong>{{ actions[event.action] ?? '工单状态更新' }}</strong>
@@ -810,36 +1078,57 @@ onBeforeUnmount(() => {
     </template>
   </section>
 
-  <section v-if="canReadPolicies" class="panel work-order-panel">
-    <div class="panel-heading">
-      <h2>处理时限说明</h2>
-      <button class="secondary-button" :disabled="policyBusy" @click="loadPolicies()">
-        刷新政策
-      </button>
-    </div>
-    <p class="muted">工单按提交时保存的政策执行；超时记录会保留在处理历史中。</p>
-    <p v-if="!policyBusy && !policies.length" class="muted">暂无可查看的处理政策。</p>
-    <article v-for="policy in policies" :key="policy.id" class="policy-row">
-      <h3>{{ policy.name }}</h3>
-      <p>
-        响应派单 {{ policy.responseMinutes }} 分钟 · 维修处理 {{ policy.repairMinutes }} 分钟 ·
-        完工验收 {{ policy.acceptanceMinutes }} 分钟
-      </p>
-    </article>
-    <button
-      v-if="policyCursor"
-      class="secondary-button"
-      :disabled="policyBusy"
-      @click="loadPolicies(true)"
-    >
-      加载更多政策
-    </button>
-  </section>
+  <MaintenancePolicyPanel
+    v-if="canReadPolicies"
+    :policies="policies"
+    :cursor="policyCursor"
+    :busy="policyBusy"
+    :can-write="canWritePolicies"
+    @refresh="loadPolicies()"
+    @load-more="loadPolicies(true)"
+    @saved="loadPolicies()"
+  />
 </template>
 
 <style scoped>
 .work-order-panel {
   margin-top: 24px;
+}
+.work-order-stepper {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  margin: 0 0 18px;
+}
+.work-order-stepper li {
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  border: 1px solid #d9e3e9;
+  color: #64748b;
+  background: #f8fafc;
+}
+.work-order-stepper li.done {
+  border-color: #85b5b3;
+  background: #eaf4f2;
+  color: #234e52;
+}
+.work-order-stepper li.current {
+  border-color: #286661;
+  background: #286661;
+  color: white;
+  font-weight: 600;
+}
+.sync-warning {
+  margin: 16px 0;
+  background: #fef3f2;
+  color: #7a271a;
+  border: 1px solid #fecdca;
+}
+.sync-warning p {
+  margin: 6px 0 0;
 }
 .work-order-form {
   display: grid;
@@ -889,7 +1178,7 @@ onBeforeUnmount(() => {
 }
 .work-order-details {
   display: grid;
-  grid-template-columns: 92px 1fr;
+  grid-template-columns: 96px 1fr;
   gap: 12px;
   font-size: 14px;
 }
@@ -905,7 +1194,6 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 .work-order-action-form,
-.policy-row,
 .history,
 .escalation-summary {
   margin-top: 22px;

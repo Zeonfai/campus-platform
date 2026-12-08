@@ -31,3 +31,9 @@ D上下文走服务与原用户双身份HTTP；workflow验证本人/指派/步�
 - 新变更追加迁移和行为测试，运行`test:workorders`及相关身份/预约/M2回归，数据入口`test:workorders:data`。是否实际通过以记录为准。
 
 验收仍用真实PostgreSQL与HTTP、自己随机样本定向清理。保留原历史记录与64条重建ID，不伪造全组批准、人验、Git或云交付。
+
+## 2026-12-08 增量进展（切片 1 + 切片 2）
+
+- 已补齐 `/work-orders` 内的 SLA 维护政策新建/版本编辑面板（`MaintenancePolicyPanel.vue`，含 `expectedRevision`、UUID 幂等键、409 草稿失效冻结与历史快照提示），并完善工单页 5 阶段进度条、`syncError` 诊断、挂起态轻量轮询、409 操作锁保护、可选候选账号选择及事件详情展示。
+- 已打通 M3 → D 站内通知链路：新增 `POST /internal/v1/notifications`（契约 64 操作）与 `workflow` 第 4 条迁移 `20261208000100_m3_notification_outbox`（15 表），报修/派单/完工/验收驳回/关闭及 SLA 升级均持久入队并由 `M3Worker` 经真实 HTTP 投递至 `/notifications`，支持断网退避重试、丢响应重启恢复与 `(userId, eventKey)` 去重。
+- 已新增 [M3 验收与运维恢复指引](../experience-m3-operations.md) 与 [2026-12-08 M3 验证](../verification/2026-12-08-m3-enhancement.md)（含 14 组 `test:workorders`、16 项 SDK HTTP 测试、隔离破坏实验及真实浏览器 E2E 验证与缺陷修复）。外部邮件/微信渠道、人工最终体验与 Git PR 评审仍为待办。

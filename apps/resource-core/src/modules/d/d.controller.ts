@@ -1,5 +1,5 @@
 import { BookingSupportService } from './booking-support.service.js';
-import { BookingPolicyDto } from './booking-support.dto.js';
+import { BookingPolicyDto, DispatchInternalNotificationsDto } from './booking-support.dto.js';
 import {
   BadRequestException,
   Body,
@@ -166,6 +166,19 @@ export class DController {
       this.resources.requireRoom(repairer, room, 'm3.repair');
       return { userId: repairer.user.id, displayName: repairer.user.displayName };
     });
+  }
+
+  @Post('internal/v1/notifications')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('public')
+  @HttpCode(200)
+  dispatchInternalNotifications(
+    @Req() request: IdentityRequest,
+    @Body() input: DispatchInternalNotificationsDto,
+  ) {
+    if (input.sourceModule === 'M3') this.services.requireM3(request.headers.authorization);
+    else this.services.requireM2(request.headers.authorization);
+    return this.support.dispatchInternalNotifications(input);
   }
 
   @Get('api/v1/auth/me')
