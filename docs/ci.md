@@ -19,7 +19,7 @@ GitHub托管ubuntu-24.04隔离runner先设置Node24.22.0和pnpm10.33.4，再用�
 - test:scheduling
 - test:workflow、test:workorders
 - test:workflow:data、test:workorders:data
-- test:booking-lifecycle、test:admin-management
+- test:booking-lifecycle、test:admin-management、test:notification-delivery
 
 不能在这些测试运行时同时启动dev/watch或另一次构建，以免覆盖dist；数据库和HTTP核心逻辑不被mock。任一命令失败即停止后续检查，CI仍执行自己的容器清理。
 

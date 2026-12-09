@@ -35,7 +35,7 @@ try {
       ownedSchema,
     ])
   ).rows[0].count;
-  assert.equal(tableCount, 22);
+  assert.equal(tableCount, 24);
   console.log(
     `PASS: ${migrations.length} versioned SQL migrations replayed in a newly created empty schema (${tableCount} tables).`,
   );
@@ -61,6 +61,8 @@ try {
     'm1_daily_codes',
     'd_notifications',
     'd_write_receipts',
+    'd_notification_deliveries',
+    'd_notification_delivery_attempts',
   ];
   const snapshot = async () => {
     const result = {};

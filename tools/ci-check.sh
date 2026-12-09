@@ -30,6 +30,7 @@ for task_suite in \
   test:workflow:data \
   test:workorders:data \
   test:booking-lifecycle \
-  test:admin-management; do
+  test:admin-management \
+  test:notification-delivery; do
   pnpm "$task_suite"
 done

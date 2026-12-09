@@ -147,3 +147,5 @@ TASK-009已提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-manag
 本轮范围是 D 侧可持久重试的通知投递队列与接收人/渠道接口，M1 业务事务仅通过 D 模块通知边界写入意图；不访问 workflow 数据库、不修改公共 OpenAPI、不安装依赖、不配置真实渠道或凭据。完整验收和失败规则见 [TASK-011 方案](implementation/task-011-d-notification-delivery.md)。外部渠道、统一身份目录接入、地址验证/同意退订和真实送达验收仍未完成，D-006 不标记完成。
 
 实现与验证状态：新增 D 投递/尝试记录迁移、事务内通知入队及可注入的接收人解析/渠道投递处理器，具备 PostgreSQL `SKIP LOCKED` 领取、租约令牌 fencing、指数退避和最多 8 次尝试，另有每 5 秒扫描的 worker。无渠道/目录适配器时 worker 保持队列待处理且不消耗尝试。完整 `pnpm check` 已通过，包括结构/lint/全工作区类型检查、14 项契约测试、全工作区构建和服务烟测；Prisma schema validate、迁移生成、D 模块构建及新集成脚本 lint/格式也通过。真实 PostgreSQL D 投递集成脚本已补充但因项目本地 `.env` 和 `infra/local/.env` 均不存在而未运行。`origin` 只读查询和 `git push --dry-run` 已通过，远端尚无该分支，实际推送需先提交。依项目规则，提交前需人工验收本轮 AI 变更。
+
+2026-12-09 GitHub Actions 运行 `48241467233` 在 `test:identity:data` 失败，原因是空 schema 表数断言仍为 22，而 TASK-011 新增两张 D 投递表后实际为 24。修正表数断言，并将两张投递表加入种子幂等快照；同时把 `test:notification-delivery` 纳入串行 CI 入口。此修复尚待推送后的平台运行验证，不能标记 CI 通过。
