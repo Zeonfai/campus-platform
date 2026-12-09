@@ -14,19 +14,23 @@ import type { Identity } from './identity.service.js';
 import { ResourceDirectoryService } from './resource-directory.service.js';
 import type { PageDto } from './identity.dto.js';
 import type { BookingPolicyDto } from './booking-support.dto.js';
+import { NotificationDeliveryService } from './notification-delivery.service.js';
 type Tx = Prisma.TransactionClient;
 @Injectable()
 export class BookingSupportService {
   constructor(
     private readonly db: PrismaService,
     private readonly resources: ResourceDirectoryService,
+    private readonly deliveries: NotificationDeliveryService,
   ) {}
   async notify(tx: Tx, userId: string, eventKey: string, title: string, body: string) {
-    await tx.dNotification.upsert({
+    const notification = await tx.dNotification.upsert({
       where: { userId_eventKey: { userId, eventKey } },
       create: { id: randomUUID(), userId, eventKey, title, body },
       update: {},
+      select: { id: true },
     });
+    await this.deliveries.enqueue(tx, notification.id);
   }
   async notifications(identity: Identity, query: PageDto) {
     if (query.cursor && !isUUID(query.cursor))
