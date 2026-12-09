@@ -1,6 +1,6 @@
 # 任务安排与迭代追踪
 
-状态：2026-10-26 TASK-010公共管理初版。当前63个接口操作均已有实现（D29、M1 16、M2 7、M3 11），包含新GET开放规则；接口数量不是任务书完成率。TASK-009已按用户明确授权提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-management尚未人工体验、提交或推送，不表示main已合并。 最初10组管理与last-admin破坏/恢复、既有模块回归已有通过；最终完整本地ci-check已全通过（管理11组），GitHub Actions仍未实际运行。团队真实认领/评审和本轮人验仍待执行。
+状态：2026-10-26 TASK-010公共管理初版。当前63个接口操作均已有实现（D29、M1 16、M2 7、M3 11），包含新GET开放规则；接口数量不是任务书完成率。TASK-009已按用户明确授权提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-management尚未人工体验、提交或推送，不表示main已合并。 最初10组管理与last-admin破坏/恢复、既有模块回归已有通过；完整本地ci-check已全通过（管理11组）。GitHub Actions 于2026-12-09在feat/d-common运行48243448478完整通过，main分支合并门禁仍待配置。团队真实认领/评审和各分支人验仍待执行。
 
 ## 1. 六人主责
 
@@ -146,6 +146,6 @@ TASK-009已提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-manag
 
 本轮范围是 D 侧可持久重试的通知投递队列与接收人/渠道接口，M1 业务事务仅通过 D 模块通知边界写入意图；不访问 workflow 数据库、不修改公共 OpenAPI、不安装依赖、不配置真实渠道或凭据。完整验收和失败规则见 [TASK-011 方案](implementation/task-011-d-notification-delivery.md)。外部渠道、统一身份目录接入、地址验证/同意退订和真实送达验收仍未完成，D-006 不标记完成。
 
-实现与验证状态：新增 D 投递/尝试记录迁移、事务内通知入队及可注入的接收人解析/渠道投递处理器，具备 PostgreSQL `SKIP LOCKED` 领取、租约令牌 fencing、指数退避和最多 8 次尝试，另有每 5 秒扫描的 worker。无渠道/目录适配器时 worker 保持队列待处理且不消耗尝试。完整 `pnpm check` 已通过，包括结构/lint/全工作区类型检查、14 项契约测试、全工作区构建和服务烟测；Prisma schema validate、迁移生成、D 模块构建及新集成脚本 lint/格式也通过。真实 PostgreSQL D 投递集成脚本已补充但因项目本地 `.env` 和 `infra/local/.env` 均不存在而未运行。`origin` 只读查询和 `git push --dry-run` 已通过，远端尚无该分支，实际推送需先提交。依项目规则，提交前需人工验收本轮 AI 变更。
+实现与验证状态：新增 D 投递/尝试记录迁移、事务内通知入队及可注入的接收人解析/渠道投递处理器，具备 PostgreSQL `SKIP LOCKED` 领取、租约令牌 fencing、指数退避和最多 8 次尝试，另有每 5 秒扫描的 worker。无渠道/目录适配器时 worker 保持队列待处理且不消耗尝试。完整 `pnpm check` 已通过，包括结构/lint/全工作区类型检查、14 项契约测试、全工作区构建和服务烟测；Prisma schema validate、迁移生成、D 模块构建及新集成脚本 lint/格式也通过。本机缺少 `.env`，D 投递 PostgreSQL 集成测试由隔离 GitHub Actions 环境运行并通过，详见下方 `48243448478`。
 
-2026-12-09 GitHub Actions 运行 `48241467233` 在 `test:identity:data` 失败，原因是空 schema 表数断言仍为 22，而 TASK-011 新增两张 D 投递表后实际为 24。修正表数断言，并将两张投递表加入种子幂等快照；同时把 `test:notification-delivery` 纳入串行 CI 入口。此修复尚待推送后的平台运行验证，不能标记 CI 通过。
+2026-12-09 GitHub Actions 运行 `48241467233` 在 `test:identity:data` 失败，原因是空 schema 表数断言仍为 22，而 TASK-011 新增两张 D 投递表后实际为 24。修正表数断言，并将两张投递表加入种子幂等快照；同时把 `test:notification-delivery` 纳入串行 CI 入口。修复提交 `e6ccc04` 对应的 Actions 运行 `48243448478` 于2026-12-09完整通过，空 schema 重放确认24张表，D 通知投递 PostgreSQL 集成测试6项通过。
