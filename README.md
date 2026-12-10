@@ -12,7 +12,7 @@
 
 管理写受精确权限范围、授予上限、版本与持久幂等保护，禁止本人改本人授权；全局安全锁和锁后操作者重读保护并发撤权及最后管理员。房间创建后固定院系/专属属性，启停与开放规则竞争M1教室锁、保留既有记录。开放规则按整周替换、周一1至周日7、支持24:00；读取使用同一数据库快照。页面409后草稿失效，必须重新载入，不能把旧输入自动配新版本。详见 [TASK-010方案](docs/implementation/task-010-admin-management.md)。
 
-最终本地bash tools/ci-check.sh已退出0：修复后pnpm check、真实数据库、core5迁移22表重放/seed不变、身份8组/调度7组/M2 8组/M3 12组、两套workflow数据验证、生命周期9组与管理11组全部通过，两服务schema diff为空。管理第10组验证政策撤权后403且政策不变，第11组验证互停管理员并发。last-admin守卫隔离破坏曾预期409实际200而失败，逐字节恢复后10组绿，最终CI入口11组通过。此处为本地结果，GitHub Actions平台仍未执行。 详情汇总至 [管理验证](docs/verification/2026-10-26-admin-management.md)；上轮 [签到验证](docs/verification/2026-10-26-booking-lifecycle.md)与更早记录保留当时事实，不替代本轮结果。
+最终本地bash tools/ci-check.sh已退出0：修复后pnpm check、真实数据库、core5迁移22表重放/seed不变、身份8组/调度7组/M2 8组/M3 12组、两套workflow数据验证、生命周期9组与管理11组全部通过，两服务schema diff为空。管理第10组验证政策撤权后403且政策不变，第11组验证互停管理员并发。last-admin守卫隔离破坏曾预期409实际200而失败，逐字节恢复后10组绿，最终CI入口11组通过。此处为本地结果；GitHub Actions 已在 main、feat/m3-enhancements、feat/d-common、feat/m2-policy 实际运行并通过，仍无 CD/云部署（见 docs/ci.md）。 详情汇总至 [管理验证](docs/verification/2026-10-26-admin-management.md)；上轮 [签到验证](docs/verification/2026-10-26-booking-lifecycle.md)与更早记录保留当时事实，不替代本轮结果。
 
 原签到规则保留：默认[-15min,+15min)签到，-15/+10站内提醒、+15未签取消；旧预约不追溯处罚，新预约才启用违约，故障影响免罚，暂不自动封禁。新预约冻结政策，首次releasedAt不因重复释放延长。入口/bookings、/booking-operations、/notifications；管理入口/admin。
 
