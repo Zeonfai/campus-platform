@@ -9,7 +9,9 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
+import { M1Clock } from './m1-clock.js';
+import { M1ManagementService } from './management.service.js';
 import type { ResourceEffect } from '@campus/contracts';
 import type { components } from '@campus/contracts/api';
 import type { M1Booking, M1ResourceEffect, Prisma } from '../../generated/prisma/client.js';
@@ -23,6 +25,7 @@ import type {
   OccupancyDto,
   MaintenanceDto,
   ResourceCommandDto,
+  IntervalDto,
 } from './scheduling.dto.js';
 
 export async function schedulingLock(tx: CoreTransaction, key: string): Promise<void> {
@@ -60,12 +63,7 @@ export function booking(row: M1Booking): components['schemas']['Booking'] {
     startsAt: row.startsAt.toISOString(),
     endsAt: row.endsAt.toISOString(),
     status: row.status,
-    policyRevision: row.policyRevision,
-    checkInOpensAt: new Date(+row.startsAt - row.checkInBeforeMinutes * 60000).toISOString(),
-    checkInClosesAt: new Date(+row.startsAt + row.noShowAfterMinutes * 60000).toISOString(),
     checkedInAt: row.checkedInAt?.toISOString() ?? null,
-    violationAt: row.violationAt?.toISOString() ?? null,
-    cancelReason: row.cancelReason,
   };
 }
 function effect(row: M1ResourceEffect): ResourceEffect {
@@ -88,6 +86,8 @@ export class SchedulingService {
   constructor(
     private readonly db: PrismaService,
     private readonly directory: ResourceDirectoryService,
+    private readonly clock: M1Clock,
+    private readonly management: M1ManagementService,
   ) {}
   private async receipt(tx: CoreTransaction, userId: string, key: string, digest: string) {
     const id = `${userId}:${key}`;
@@ -129,25 +129,32 @@ export class SchedulingService {
   }
   async reserve(
     identity: Identity,
-    input: BookingDto,
+    input: BookingDto | IntervalDto,
     key: string,
     traceId: string,
-    repeatSource?: string,
+    originalId?: string,
   ) {
     const [start, end] = parseInterval(input.startsAt, input.endsAt);
-    const digest = fingerprint(
-      repeatSource
-        ? ['repeat', repeatSource, input.seatId, start.toISOString(), end.toISOString()]
-        : ['reserve', input.seatId, start.toISOString(), end.toISOString()],
-    );
+    const digest = fingerprint([
+      originalId ? 'repeat' : 'reserve',
+      originalId ?? ('seatId' in input ? input.seatId : null),
+      start.toISOString(),
+      end.toISOString(),
+    ]);
     return this.db.$transaction(async (tx) => {
       const receipt = await this.receipt(tx, identity.user.id, key, digest);
       if (receipt.previous) return receipt.previous.result;
-      const initial = await this.directory.seat(tx, input.seatId);
+      const original = originalId
+        ? await tx.m1Booking.findFirst({ where: { id: originalId, userId: identity.user.id } })
+        : null;
+      if (originalId && !original) throw new NotFoundException('Booking not found');
+      const seatId = original?.seatId ?? ('seatId' in input ? input.seatId : '');
+      const initial = await this.directory.seat(tx, seatId);
       await schedulingLock(tx, `room:${initial.roomId}`);
-      const seat = await this.directory.seat(tx, input.seatId);
+      const seat = await this.directory.seat(tx, seatId);
       this.directory.requireRoom(identity, seat.room, 'm1.bookings.create', true);
       if (!seat.enabled || !seat.room.enabled) throw new ConflictException('Resource is disabled');
+      if (start.getTime() <= +this.clock.now())
       const now = await databaseNow(tx);
       const policy = await tx.dBookingPolicy.findUniqueOrThrow({ where: { id: 'default' } });
       if (start.getTime() <= +now)
@@ -168,12 +175,7 @@ export class SchedulingService {
             startsAt: start,
             endsAt: end,
             status: 'BOOKED',
-            policyRevision: policy.revision,
-            checkInBeforeMinutes: policy.checkInBeforeMinutes,
-            noShowAfterMinutes: policy.noShowAfterMinutes,
-            reminderBeforeAt: new Date(+start - policy.reminderBeforeMinutes * 60000),
-            reminderAfterAt: new Date(+start + policy.reminderAfterMinutes * 60000),
-            nextActionAt: new Date(+start - policy.reminderBeforeMinutes * 60000),
+            nextActionAt: new Date(+start - 15 * 60000),
           },
         }),
       );
@@ -198,7 +200,7 @@ export class SchedulingService {
         throw new NotFoundException('Booking not found');
       await schedulingLock(tx, `room:${initial.roomId}`);
       const current = await tx.m1Booking.findUniqueOrThrow({ where: { id } });
-      if (current.status !== 'BOOKED' || current.startsAt.getTime() <= +(await databaseNow(tx)))
+      if (current.status !== 'BOOKED' || current.startsAt.getTime() <= +this.clock.now())
         throw new UnprocessableEntityException('Booking can only be cancelled before it starts');
       const result = booking(
         await tx.m1Booking.update({
@@ -206,11 +208,12 @@ export class SchedulingService {
           data: {
             status: 'CANCELLED',
             cancelReason: reason,
-            cancelledAt: new Date(),
+            cancelledAt: this.clock.now(),
             nextActionAt: null,
           },
         }),
       );
+      await this.suppressReminders(tx, id);
       await tx.m1WriteReceipt.create({
         data: {
           id: receipt.id,
@@ -222,11 +225,11 @@ export class SchedulingService {
       return result;
     });
   }
-  private async bookingViews(rows: M1Booking[]) {
+  private async bookingViews(tx: CoreTransaction, rows: M1Booking[]) {
     if (!rows.length) return [];
     const start = new Date(Math.min(...rows.map((row) => +row.startsAt)));
     const end = new Date(Math.max(...rows.map((row) => +row.endsAt)));
-    const repairs = await this.db.m1ResourceEffect.findMany({
+    const repairs = await tx.m1ResourceEffect.findMany({
       where: {
         sourceModule: 'M3',
         state: 'ACTIVE',
@@ -236,8 +239,20 @@ export class SchedulingService {
       },
       select: { roomId: true, startsAt: true, endsAt: true },
     });
+    const details = await tx.m1Booking.findMany({
+      where: { id: { in: rows.map((row) => row.id) } },
+      select: { id: true, reminders: { orderBy: { dueAt: 'asc' } } },
+    });
+    const byId = new Map(details.map((row) => [row.id, row]));
     return rows.map((row) => ({
       ...booking(row),
+      violationAt: row.violationAt?.toISOString() ?? null,
+      reminders: (byId.get(row.id)?.reminders ?? []).map((event) => ({
+        id: event.id,
+        kind: event.kind,
+        state: event.state,
+        dueAt: event.dueAt.toISOString(),
+      })),
       maintenanceAffected:
         ['BOOKED', 'CHECKED_IN'].includes(row.status) &&
         repairs.some(
@@ -252,24 +267,37 @@ export class SchedulingService {
   async list(identity: Identity, query: PageDto) {
     if (query.cursor && !isUUID(query.cursor))
       throw new BadRequestException('Booking cursor must be a UUID');
-    const rows = await this.db.m1Booking.findMany({
-      where: { userId: identity.user.id, ...(query.cursor ? { id: { gt: query.cursor } } : {}) },
-      orderBy: { id: 'asc' },
-      take: query.limit + 1,
-    });
-    return {
-      items: await this.bookingViews(rows.slice(0, query.limit)),
-      nextCursor: rows.length > query.limit ? (rows[query.limit - 1]?.id ?? null) : null,
-    };
+    return this.db.$transaction(
+      async (tx) => {
+        const rows = await tx.m1Booking.findMany({
+          where: {
+            userId: identity.user.id,
+            ...(query.cursor ? { id: { gt: query.cursor } } : {}),
+          },
+          orderBy: { id: 'asc' },
+          take: query.limit + 1,
+        });
+        return {
+          items: await this.bookingViews(tx, rows.slice(0, query.limit)),
+          nextCursor: rows.length > query.limit ? (rows[query.limit - 1]?.id ?? null) : null,
+        };
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
   }
   async get(identity: Identity, id: string) {
-    const row = await this.db.m1Booking.findFirst({ where: { id, userId: identity.user.id } });
-    if (!row) throw new NotFoundException('Booking not found');
-    return (await this.bookingViews([row]))[0];
+    return this.db.$transaction(
+      async (tx) => {
+        const row = await tx.m1Booking.findFirst({ where: { id, userId: identity.user.id } });
+        if (!row) throw new NotFoundException('Booking not found');
+        return (await this.bookingViews(tx, [row]))[0];
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
   }
   async available(identity: Identity, query: AvailabilityDto) {
     const [start, end] = parseInterval(query.startsAt, query.endsAt);
-    if (start.getTime() <= Date.now())
+    if (start.getTime() <= +this.clock.now())
       throw new BadRequestException('Search must start in the future');
     return this.db.$transaction(
       async (tx) => {
@@ -328,6 +356,139 @@ export class SchedulingService {
     });
     if (!current) throw new NotFoundException('Source not found');
     return effect(current);
+  }
+  async roomCheckInCode(identity: Identity, roomId: string) {
+    return this.db.$transaction(async (tx) => {
+      await this.management.room(tx, identity, roomId, 'm1.checkin-code.display');
+      await schedulingLock(tx, `room:${roomId}`);
+      const day = this.shanghaiDay(this.clock.now());
+      const row = await tx.m1RoomCode.upsert({
+        where: { roomId_day: { roomId, day } },
+        create: { roomId, day, code: randomBytes(8).toString('hex').toUpperCase() },
+        update: {},
+      });
+      return { roomId, date: day, code: row.code };
+    });
+  }
+  private shanghaiDay(now: Date) {
+    return new Date(+now + 8 * 3600000).toISOString().slice(0, 10);
+  }
+  private async suppressReminders(tx: CoreTransaction, bookingId: string) {
+    await tx.m1Reminder.updateMany({
+      where: { bookingId, state: 'WAITING_D', kind: { not: 'NO_SHOW' } },
+      data: { state: 'CANCELLED' },
+    });
+  }
+  async checkIn(identity: Identity, id: string, code: string, key: string, traceId: string) {
+    const digest = fingerprint(['checkIn', id, code]);
+    return this.db.$transaction(async (tx) => {
+      const receipt = await this.receipt(tx, identity.user.id, key, digest);
+      if (receipt.previous) return receipt.previous.result;
+      const initial = await tx.m1Booking.findFirst({ where: { id, userId: identity.user.id } });
+      if (!initial) throw new NotFoundException('Booking not found');
+      await schedulingLock(tx, `room:${initial.roomId}`);
+      const row = await tx.m1Booking.findUniqueOrThrow({ where: { id } });
+      const now = this.clock.now();
+      if (row.status !== 'BOOKED')
+        throw new UnprocessableEntityException('Booking is not awaiting check-in');
+      if (+now < +row.startsAt - 15 * 60000 || +now >= +row.startsAt + 15 * 60000)
+        throw new UnprocessableEntityException('Outside check-in window');
+      const currentCode = await tx.m1RoomCode.findUnique({
+        where: { roomId_day: { roomId: row.roomId, day: this.shanghaiDay(now) } },
+      });
+      if (!currentCode || !timingSafeEqual(Buffer.from(currentCode.code), Buffer.from(code)))
+        throw new BadRequestException('Invalid check-in code');
+      const result = booking(
+        await tx.m1Booking.update({
+          where: { id },
+          data: {
+            status: 'CHECKED_IN',
+            checkedInAt: now,
+            nextActionAt: row.endsAt,
+          },
+        }),
+      );
+      await this.suppressReminders(tx, id);
+      await tx.m1WriteReceipt.create({
+        data: { id: receipt.id, fingerprint: digest, result: json(result) },
+      });
+      await this.directory.audit(tx, identity.user.id, 'm1.booking.checked-in', id, traceId);
+      return result;
+    });
+  }
+  async scanAttendance(): Promise<void> {
+    const due = await this.db.m1Booking.findMany({
+      where: { nextActionAt: { lte: this.clock.now() } },
+      orderBy: [{ nextActionAt: 'asc' }, { id: 'asc' }],
+      take: 100,
+      select: { id: true, roomId: true },
+    });
+    for (const item of due)
+      await this.db.$transaction(async (tx) => {
+        await schedulingLock(tx, `room:${item.roomId}`);
+        const row = await tx.m1Booking.findUnique({ where: { id: item.id } });
+        const now = this.clock.now();
+        if (!row?.nextActionAt || row.nextActionAt > now) return;
+        const deadline = new Date(+row.startsAt + 15 * 60000);
+        const reminder = async (kind: string, dueAt: Date) => {
+          await tx.m1Reminder.upsert({
+            where: { bookingId_kind: { bookingId: row.id, kind } },
+            create: { id: randomUUID(), bookingId: row.id, kind, dueAt },
+            update: {},
+          });
+        };
+        if (row.status === 'BOOKED' && now >= deadline) {
+          await tx.m1Booking.update({
+            where: { id: row.id },
+            data: {
+              status: 'NO_SHOW',
+              violationAt: deadline,
+              cancelReason: 'Check-in deadline elapsed',
+              cancelledAt: now,
+              nextActionAt: null,
+            },
+          });
+          await this.suppressReminders(tx, row.id);
+          await reminder('NO_SHOW', deadline);
+          await this.directory.audit(
+            tx,
+            row.userId,
+            'm1.booking.no-show',
+            row.id,
+            'system-m1-attendance',
+          );
+        } else if (row.status === 'BOOKED') {
+          const before = new Date(+row.startsAt - 15 * 60000);
+          const after = new Date(+row.startsAt + 10 * 60000);
+          if (now >= before && now < row.startsAt) await reminder('BEFORE_START', before);
+          if (now >= after) await reminder('MISSING_CHECK_IN', after);
+          await tx.m1Booking.update({
+            where: { id: row.id },
+            data: {
+              nextActionAt: now < row.startsAt ? row.startsAt : now < after ? after : deadline,
+            },
+          });
+          if (now >= row.startsAt)
+            await tx.m1Reminder.updateMany({
+              where: { bookingId: row.id, kind: 'BEFORE_START', state: 'WAITING_D' },
+              data: { state: 'CANCELLED' },
+            });
+        } else if (row.status === 'CHECKED_IN' && now >= row.endsAt) {
+          await tx.m1Booking.update({
+            where: { id: row.id },
+            data: { status: 'COMPLETED', nextActionAt: null },
+          });
+          await this.directory.audit(
+            tx,
+            row.userId,
+            'm1.booking.completed',
+            row.id,
+            'system-m1-attendance',
+          );
+        } else if (row.status !== 'CHECKED_IN') {
+          await tx.m1Booking.update({ where: { id: row.id }, data: { nextActionAt: null } });
+        }
+      });
   }
   async occupancy(
     id: string,

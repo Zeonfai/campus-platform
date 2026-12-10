@@ -4258,7 +4258,7 @@
       "post": {
         "operationId": "checkIn",
         "summary": "用当前教室每日码签到",
-        "description": "",
+        "description": "Owner only. Window [start-15m,start+15m), Shanghai current-day room code. Room lock serializes timeout; writes use persistent user+UUID idempotency. Wrong code 400; invalid state/time 422. Never log code.",
         "tags": ["M1"],
         "x-service": "resource-core",
         "x-implementation": "implemented",
@@ -4270,8 +4270,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 100
+              "format": "uuid"
             }
           },
           {
@@ -4282,7 +4281,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Same key plus different payload is rejected; retention and scope must be defined before implementation."
+            "description": "User-wide M1 UUID key, persisted with successful result. Different operation/payload rejects 409; replay returns historical result."
           }
         ],
         "security": [
@@ -4292,7 +4291,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Implemented response; see TASK-009 initial rules.",
+            "description": "Successful operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4408,7 +4407,7 @@
       "post": {
         "operationId": "repeatBooking",
         "summary": "沿用座位、按新时段重查后预约",
-        "description": "",
+        "description": "Owner original booking. Accept only new startsAt/endsAt; use original seat and recheck current creation permission, opening, duration and all sources under the same room lock. Persistent user+UUID idempotency includes original booking ID.",
         "tags": ["M1"],
         "x-service": "resource-core",
         "x-implementation": "implemented",
@@ -4420,8 +4419,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 100
+              "format": "uuid"
             }
           },
           {
@@ -4432,7 +4430,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Same key plus different payload is rejected; retention and scope must be defined before implementation."
+            "description": "User-wide M1 UUID key, persisted with successful result. Different operation/payload rejects 409; replay returns historical result."
           }
         ],
         "security": [
@@ -4442,6 +4440,7 @@
         ],
         "responses": {
           "200": {
+            "description": "Successful operation",
             "description": "Implemented response; see TASK-009 initial rules.",
             "content": {
               "application/json": {
@@ -4558,7 +4557,7 @@
       "get": {
         "operationId": "getRoomCheckInCode",
         "summary": "仅受控教室展示端获取当前码",
-        "description": "",
+        "description": "Current Shanghai-day 16-character code; Cache-Control no-store. Requires the matching permission and ALL/MANAGED_ROOMS/same non-null DEPARTMENT scope. SELF and public-room visibility do not grant display access.",
         "tags": ["M1"],
         "x-service": "resource-core",
         "x-implementation": "implemented",
@@ -4582,6 +4581,7 @@
         ],
         "responses": {
           "200": {
+            "description": "Successful operation",
             "description": "Implemented response; see TASK-009 initial rules.",
             "content": {
               "application/json": {
@@ -4688,7 +4688,7 @@
       "get": {
         "operationId": "listResourceReasons",
         "summary": "授权查询占用/下架的所有来源",
-        "description": "",
+        "description": "Management scope only. Required timezone-qualified interval, max 31 days. Current D disablement plus overlapping M1/M2/M3 records including terminal sources; released sources are historical, not active blocks. Opaque source cursor, no user identity or free-text reason disclosure.",
         "tags": ["M1"],
         "x-service": "resource-core",
         "x-implementation": "implemented",
@@ -4749,6 +4749,7 @@
         ],
         "responses": {
           "200": {
+            "description": "Successful operation",
             "description": "Implemented response; see TASK-009 initial rules.",
             "content": {
               "application/json": {
@@ -4855,7 +4856,7 @@
       "get": {
         "operationId": "bookingStatistics",
         "summary": "授权运营统计",
-        "description": "",
+        "description": "Management scope only, required interval max 31 days. Counts include overlapping bookings; bookedHours excludes CANCELLED/NO_SHOW and clips to interval; checkedInHours is planned interval of CHECKED_IN/COMPLETED, not measured presence. openSeatHours uses current enabled resources/opening rules; utilization may exceed 1 after configuration changes and is null for zero denominator. Room keyset pagination.",
         "tags": ["M1"],
         "x-service": "resource-core",
         "x-implementation": "implemented",
@@ -4903,6 +4904,7 @@
             "in": "query",
             "schema": {
               "type": "string",
+              "minLength": 1,
               "maxLength": 100
             }
           }
@@ -4914,6 +4916,7 @@
         ],
         "responses": {
           "200": {
+            "description": "Successful operation",
             "description": "Implemented response; see TASK-009 initial rules.",
             "content": {
               "application/json": {
@@ -10060,6 +10063,22 @@
             "type": "boolean",
             "description": "Current active maintenance affects this booking interval; reservation status remains unchanged. Present on owner detail/list responses."
           },
+          "checkedInAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "violationAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "reminders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BookingReminder"
+            },
+            "description": "Owner reads only. WAITING_D is a durable intent, not delivery confirmation."
           "checkInOpensAt": {
             "type": "string",
             "format": "date-time"
@@ -10104,6 +10123,9 @@
         "properties": {
           "code": {
             "type": "string",
+            "pattern": "^[A-F0-9]{16}$",
+            "minLength": 16,
+            "maxLength": 16,
             "minLength": 8,
             "maxLength": 8,
             "writeOnly": true
@@ -10161,6 +10183,7 @@
           "reason": {
             "type": "string",
             "minLength": 1,
+            "maxLength": 200
             "maxLength": 1000
           },
           "state": {
@@ -10168,6 +10191,24 @@
           },
           "startsAt": {
             "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "seatId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid"
             "format": "date-time"
           },
           "endsAt": {
@@ -10178,7 +10219,7 @@
             "type": "string"
           }
         },
-        "required": ["sourceModule", "sourceId", "reason"]
+        "required": ["sourceModule", "sourceId", "reason", "state", "startsAt", "endsAt"]
       },
       "RoomApplicationInput": {
         "type": "object",
@@ -10709,9 +10750,10 @@
         "additionalProperties": false,
         "properties": {
           "roomId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
+            "type": "string"
+          },
+          "roomEnabled": {
+            "type": "boolean"
           },
           "bookedHours": {
             "type": "number",
@@ -10721,6 +10763,11 @@
             "type": "number",
             "minimum": 0
           },
+          "bookingCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancelledCount": {
           "roomName": {
             "type": "string"
           },
@@ -10732,12 +10779,47 @@
             "type": "integer",
             "minimum": 0
           },
+          "openSeatHours": {
+            "type": "number",
+            "minimum": 0
+          },
+          "enabledSeatCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "disabledSeatCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "utilization": {
+            "type": "number",
+            "minimum": 0,
+            "nullable": true
+          },
+          "seats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeatBookingStatistics"
+            }
           "cancelledCount": {
             "type": "integer",
             "minimum": 0
           }
         },
-        "required": ["roomId", "bookedHours", "checkedInHours"]
+        "required": [
+          "roomId",
+          "roomEnabled",
+          "bookedHours",
+          "checkedInHours",
+          "bookingCount",
+          "cancelledCount",
+          "noShowCount",
+          "openSeatHours",
+          "enabledSeatCount",
+          "disabledSeatCount",
+          "utilization",
+          "seats"
+        ]
       },
       "UserPage": {
         "type": "object",
@@ -11321,6 +11403,11 @@
         "properties": {
           "startsAt": {
             "type": "string",
+            "format": "date-time"
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time"
             "format": "date-time",
             "description": "RFC3339 with timezone; booking intervals use [start,end)."
           },
@@ -11332,6 +11419,10 @@
         },
         "required": ["startsAt", "endsAt"]
       },
+      "BookingReminder": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
       "OpeningSchedule": {
         "type": "object",
         "additionalProperties": false,
@@ -11394,6 +11485,61 @@
             "type": "string",
             "format": "uuid"
           },
+          "kind": {
+            "type": "string",
+            "enum": ["BEFORE_START", "MISSING_CHECK_IN", "NO_SHOW"]
+          },
+          "state": {
+            "type": "string",
+            "enum": ["WAITING_D", "CANCELLED"]
+          },
+          "dueAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": ["id", "kind", "state", "dueAt"]
+      },
+      "SeatBookingStatistics": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "seatId": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "bookedHours": {
+            "type": "number",
+            "minimum": 0
+          },
+          "checkedInHours": {
+            "type": "number",
+            "minimum": 0
+          },
+          "bookingCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancelledCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "noShowCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "seatId",
+          "enabled",
+          "bookedHours",
+          "checkedInHours",
+          "bookingCount",
+          "cancelledCount",
+          "noShowCount"
+        ]
           "notificationId": {
             "type": "string",
             "format": "uuid"

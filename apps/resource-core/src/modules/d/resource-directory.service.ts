@@ -68,6 +68,15 @@ export class ResourceDirectoryService {
     if (!policy) throw new ServiceUnavailableException('Booking policy has not been initialized');
     return policy.maxHours;
   }
+  // Internal read port: callers apply their module's authorization before requesting data.
+  async resources(tx: CoreTransaction, where: Prisma.DRoomWhereInput, limit: number) {
+    return tx.dRoom.findMany({
+      where,
+      include: { seats: { orderBy: { id: 'asc' } }, openingRules: true },
+      orderBy: { id: 'asc' },
+      take: Math.max(1, Math.min(101, limit)),
+    });
+  }
   async isOpen(tx: CoreTransaction, roomId: string, start: Date, end: Date): Promise<boolean> {
     const a = new Date(start.getTime() + 8 * 3600000);
     const b = new Date(end.getTime() + 8 * 3600000);

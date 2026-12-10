@@ -6,6 +6,7 @@ import {
   Headers,
   Header,
   HttpCode,
+  Header,
   Param,
   ParseUUIDPipe,
   Post,
@@ -28,10 +29,12 @@ import {
   MaintenanceDto,
   ReasonDto,
   ResourceCommandDto,
+  CheckInDto,
+  IntervalDto,
+  ReportDto,
 } from './scheduling.dto.js';
 import { SchedulingService } from './scheduling.service.js';
-import { BookingLifecycleService } from './booking-lifecycle.service.js';
-import { BookingOperationsService } from './booking-operations.service.js';
+import { M1ReportingService } from './reporting.service.js';
 
 @Controller()
 export class M1Controller {
@@ -40,6 +43,7 @@ export class M1Controller {
     private readonly operations: BookingOperationsService,
     private readonly scheduling: SchedulingService,
     private readonly services: ServiceIdentityService,
+    private readonly reports: M1ReportingService,
   ) {}
   private key(value: string | undefined): string {
     if (!value || !isUUID(value)) throw new BadRequestException('Idempotency-Key must be a UUID');
@@ -91,37 +95,37 @@ export class M1Controller {
   }
 
   @Post('api/v1/bookings/:bookingId/check-in')
+  @HttpCode(200)
   @UseGuards(SessionGuard)
   @RequirePermission('authenticated')
-  @HttpCode(200)
   checkIn(
     @Req() req: IdentityRequest,
     @Param('bookingId', new ParseUUIDPipe()) id: string,
     @Body() input: CheckInDto,
     @Headers('idempotency-key') key: string | undefined,
   ) {
-    return this.lifecycle.checkIn(req.identity, id, input.code, this.key(key), String(req.id));
+    return this.scheduling.checkIn(req.identity, id, input.code, this.key(key), String(req.id));
   }
 
   @Post('api/v1/bookings/:bookingId/repeat')
+  @HttpCode(200)
   @UseGuards(SessionGuard)
   @RequirePermission('m1.bookings.create')
-  @HttpCode(200)
   repeatBooking(
     @Req() req: IdentityRequest,
     @Param('bookingId', new ParseUUIDPipe()) id: string,
     @Body() input: IntervalDto,
     @Headers('idempotency-key') key: string | undefined,
   ) {
-    return this.lifecycle.repeat(req.identity, id, input, this.key(key), String(req.id));
+    return this.scheduling.reserve(req.identity, input, this.key(key), String(req.id), id);
   }
 
   @Get('api/v1/rooms/:roomId/check-in-code')
+  @Header('Cache-Control', 'no-store')
   @UseGuards(SessionGuard)
   @RequirePermission('m1.checkin-code.display')
-  @Header('Cache-Control', 'no-store')
   getRoomCheckInCode(@Req() req: IdentityRequest, @Param('roomId') id: string) {
-    return this.lifecycle.code(req.identity, id);
+    return this.scheduling.roomCheckInCode(req.identity, id);
   }
 
   @Get('api/v1/rooms/:roomId/resource-reasons')
@@ -130,16 +134,16 @@ export class M1Controller {
   listResourceReasons(
     @Req() req: IdentityRequest,
     @Param('roomId') id: string,
-    @Query() query: OperationsQueryDto,
+    @Query() query: ReportDto,
   ) {
-    return this.operations.reasons(req.identity, id, query);
+    return this.reports.reasons(req.identity, id, query);
   }
 
   @Get('api/v1/statistics/bookings')
   @UseGuards(SessionGuard)
   @RequirePermission('m1.statistics.read')
-  bookingStatistics(@Req() req: IdentityRequest, @Query() query: OperationsQueryDto) {
-    return this.operations.statistics(req.identity, query);
+  bookingStatistics(@Req() req: IdentityRequest, @Query() query: ReportDto) {
+    return this.reports.statistics(req.identity, query);
   }
 
   @Put('internal/v1/room-occupancies/:applicationId')
