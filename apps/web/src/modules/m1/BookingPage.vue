@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { components } from '@campus/contracts/api';
 import { PublicApiError, useSession } from '../d/session';
+import ManagementPanel from './ManagementPanel.vue';
 
 const session = useSession();
 const router = useRouter();
@@ -18,6 +19,8 @@ const busy = ref(false);
 const saving = ref(false);
 const notice = ref('');
 const error = ref('');
+const codes = ref<Record<string, string>>({});
+const repeated = ref<components['schemas']['Booking']>();
 const keys = new Map<string, string>();
 let generation = 0;
 function interval() {
@@ -118,6 +121,66 @@ async function cancel(id: string) {
     saving.value = false;
   }
 }
+async function checkIn(id: string) {
+  if (saving.value) return;
+  const code = (codes.value[id] ?? '').trim().toUpperCase();
+  if (!/^[A-F0-9]{16}$/.test(code)) {
+    error.value = '请输入教室展示的 16 位签到码';
+    return;
+  }
+  const payload = ['checkIn', id, code];
+  saving.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    await session.request(`/api/v1/bookings/${encodeURIComponent(id)}/check-in`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': key(payload) },
+      body: JSON.stringify({ code }),
+    });
+    keys.delete(JSON.stringify(payload));
+    delete codes.value[id];
+    notice.value = '签到成功';
+    await history();
+  } catch (failure) {
+    if (failure instanceof PublicApiError && failure.status === 422)
+      error.value =
+        '预约状态或签到时间不符合要求，请刷新记录；签到须在开始前15分钟至开始后15分钟内完成。';
+    else if (failure instanceof PublicApiError && failure.status === 400)
+      error.value = '签到码无效，请核对当前教室当天展示的编码。';
+    else fail(failure);
+  } finally {
+    saving.value = false;
+  }
+}
+function selectRepeat(item: components['schemas']['Booking']) {
+  repeated.value = item;
+  notice.value = '请在上方选择新的起止时间，再确认再次预约。';
+}
+async function repeat() {
+  if (!repeated.value || saving.value) return;
+  const id = repeated.value.id,
+    body = interval(),
+    payload = ['repeat', id, body];
+  saving.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    await session.request(`/api/v1/bookings/${encodeURIComponent(id)}/repeat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': key(payload) },
+      body: JSON.stringify(body),
+    });
+    keys.delete(JSON.stringify(payload));
+    repeated.value = undefined;
+    notice.value = '再次预约成功';
+    await history();
+  } catch (failure) {
+    fail(failure);
+  } finally {
+    saving.value = false;
+  }
+}
 function format(value: string) {
   return new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai',
@@ -140,6 +203,8 @@ watch(
       generation++;
       rooms.value = [];
       bookings.value = [];
+      codes.value = {};
+      repeated.value = undefined;
       keys.clear();
       void router.replace('/login');
     }
@@ -157,6 +222,11 @@ const states: Record<string, string> = {
   COMPLETED: '已完成',
   NO_SHOW: '未签到取消',
 };
+const reminderNames: Record<string, string> = {
+  BEFORE_START: '开始前提醒',
+  MISSING_CHECK_IN: '未签到提醒',
+  NO_SHOW: '违约通知',
+};
 </script>
 
 <template>
@@ -166,7 +236,8 @@ const states: Record<string, string> = {
     <p>时间按北京时间填写。按整点预约，初版默认单次最多 4 小时。</p>
   </header>
   <p class="notice">
-    教室须配置开放时间。搜索结果会在提交预约时重新核对；签到、提醒与违约功能尚待接入。
+    请在开始前 15 分钟至开始后 15
+    分钟内使用教室当天签到码签到。逾期未签到将取消预约并记录一次违约。提醒已持久记录，通知服务尚未接通，请自行留意预约时间。
   </p>
   <p v-if="error" role="alert" class="form-error">{{ error }}</p>
   <p v-if="notice" role="status">{{ notice }}</p>
@@ -200,6 +271,15 @@ const states: Record<string, string> = {
         {{ busy ? '查询中…' : '查找座位' }}
       </button>
     </form>
+    <div v-if="repeated" role="status">
+      <p>再次预约原座位：{{ repeated.seatId }}。使用上方新的起止时间，提交时重新核对可用性。</p>
+      <button class="primary-button" :disabled="saving || busy" @click="repeat">
+        确认再次预约
+      </button>
+      <button class="secondary-button" :disabled="saving" @click="repeated = undefined">
+        关闭
+      </button>
+    </div>
   </section>
   <section v-if="rooms.length" class="module-grid" aria-label="可用座位">
     <article v-for="item in rooms" :key="item.seat.id" class="panel">
@@ -228,6 +308,29 @@ const states: Record<string, string> = {
         </p>
         <p>{{ format(item.startsAt) }} — {{ format(item.endsAt) }}</p>
         <p class="muted">座位编号：{{ item.seatId }}</p>
+        <p v-if="item.checkedInAt">签到时间：{{ format(item.checkedInAt) }}</p>
+        <p v-if="item.violationAt" class="form-error">
+          已记录一次未签到违约（{{ format(item.violationAt) }}）。如有异议请联系管理员。
+        </p>
+        <p v-for="event in item.reminders" :key="event.id" class="muted">
+          {{ reminderNames[event.kind] }}：{{
+            event.state === 'WAITING_D' ? '待通知服务投递' : '已作废'
+          }}
+        </p>
+        <form v-if="item.status === 'BOOKED'" @submit.prevent="checkIn(item.id)">
+          <label
+            >当前教室签到码<input
+              v-model="codes[item.id]"
+              maxlength="16"
+              autocomplete="off"
+              :disabled="saving"
+              required
+          /></label>
+          <button class="primary-button" :disabled="saving">签到</button>
+        </form>
+        <button class="secondary-button" :disabled="saving" @click="selectRepeat(item)">
+          再次预约此座位
+        </button>
       </div>
       <button
         v-if="item.status === 'BOOKED' && Date.parse(item.startsAt) > Date.now()"
@@ -242,4 +345,11 @@ const states: Record<string, string> = {
       更多预约
     </button>
   </section>
+  <ManagementPanel
+    v-if="
+      session.user?.permissions.some((p) =>
+        ['m1.checkin-code.display', 'm1.resource-reasons.read', 'm1.statistics.read'].includes(p),
+      )
+    "
+  />
 </template>

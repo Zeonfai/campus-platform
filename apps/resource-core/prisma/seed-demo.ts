@@ -190,6 +190,13 @@ try {
     // Versioned create-only demo additions do not restore revoked grants on replay.
     for (const [id, name, scope, permissions, users] of [
       [
+        'demo-role-m1-manager-v1',
+        '演示预约运营管理',
+        'MANAGED_ROOMS',
+        ['m1.checkin-code.display', 'm1.resource-reasons.read', 'm1.statistics.read'],
+        ['demo-user-manager-a'],
+      ],
+      [
         'demo-role-m3-reporter-v1',
         '演示报修人',
         'SELF',

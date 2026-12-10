@@ -1,6 +1,8 @@
 # 接口约定草案
 
-状态：供模块负责人评审；41 个 D/M1/M2/M3 操作已实现，其他 21 个操作仍为占位（总数 62）。详见 TASK-005 身份切片方案。
+状态：供模块负责人评审；46 个 D/M1/M2/M3 操作已实现，其他 16 个操作仍为占位（总数 62）。2026-12-10 M1 后续切片见 implementation/m1-attendance.md。
+
+M1新增约定：签到使用本人预约ID、16位当日教室码与用户作用域UUID幂等键，窗口[-15,+15)分钟。再预约请求仅含新startsAt/endsAt，座位取本人原预约；原占位BookingInput改为RepeatBookingInput，调用方须同步。来源/统计查询必填带时区起止时间，最长31天；管理权限严格按对应范围，公共可见性不授予管理权。Booking新增可选checkedInAt/violationAt/reminders；提醒WAITING_D仅表示待D投递。统计时长/分母口径和错误码以OpenAPI描述为准。M2/M3内部协议保持原契约。
 
 ## 源与归属
 

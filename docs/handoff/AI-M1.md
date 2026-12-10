@@ -1,5 +1,13 @@
 # 给 M1 负责人的 AI 任务卡
 
+本次工作的功能清单、流程图、接口/数据说明和跨模块依赖缺口，集中见 [M1 本次工作说明](M1-WORK-SUMMARY-2026-12-10.md)。
+
+2026-12-10 更新：用户要求完成 M1 后续代码，明确只实现持久提醒与待投递记录。五个占位接口及对应学生/管理页面已补齐，M1共16个实现；签到[-15,+15)、超时违约、完成扫描、再预约与来源/统计规则见 [实现方案](../implementation/m1-attendance.md)，实际验证见 [本轮记录](../verification/2026-12-10-m1.md)。下一步是人工页面验收、与 D 对接真实投递以及申诉/数据保留政策，不再重复实现以下历史任务。
+
+复现：学生 `demo-student-a` 使用 `/bookings` 签到/再预约；管理员 `demo-manager-a` 在同页管理面板读取 demo-room-a 当日码、来源和统计。密码仍用本机私密文件。自动验证新增 `pnpm test:m1` 和 `pnpm test:m1:data`，前者在独立schema与测试进程时钟中执行，不改变本机真实时间。
+
+以下保留初版交接背景：
+
 2026-10-22用户已粗验主要流程、授权初版接入；仍需你的独立复现和详细验收。
 
 先读根 AGENTS、模块 AGENTS、requirements 中 M1-001～012、architecture §5/7、api-contract、implementation/task-006-resource-kernel.md 和 verification/2026-10-16-scheduling.md。

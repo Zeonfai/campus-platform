@@ -5,6 +5,7 @@ import {
   Get,
   Headers,
   HttpCode,
+  Header,
   Param,
   ParseUUIDPipe,
   Post,
@@ -24,15 +25,19 @@ import {
   MaintenanceDto,
   ReasonDto,
   ResourceCommandDto,
+  CheckInDto,
+  IntervalDto,
+  ReportDto,
 } from './scheduling.dto.js';
 import { SchedulingService } from './scheduling.service.js';
-import { notImplemented } from '../../platform/not-implemented.js';
+import { M1ReportingService } from './reporting.service.js';
 
 @Controller()
 export class M1Controller {
   constructor(
     private readonly scheduling: SchedulingService,
     private readonly services: ServiceIdentityService,
+    private readonly reports: M1ReportingService,
   ) {}
   private key(value: string | undefined): string {
     if (!value || !isUUID(value)) throw new BadRequestException('Idempotency-Key must be a UUID');
@@ -84,28 +89,55 @@ export class M1Controller {
   }
 
   @Post('api/v1/bookings/:bookingId/check-in')
-  checkIn(): never {
-    return notImplemented('checkIn');
+  @HttpCode(200)
+  @UseGuards(SessionGuard)
+  @RequirePermission('authenticated')
+  checkIn(
+    @Req() req: IdentityRequest,
+    @Param('bookingId', new ParseUUIDPipe()) id: string,
+    @Body() input: CheckInDto,
+    @Headers('idempotency-key') key: string | undefined,
+  ) {
+    return this.scheduling.checkIn(req.identity, id, input.code, this.key(key), String(req.id));
   }
 
   @Post('api/v1/bookings/:bookingId/repeat')
-  repeatBooking(): never {
-    return notImplemented('repeatBooking');
+  @HttpCode(200)
+  @UseGuards(SessionGuard)
+  @RequirePermission('m1.bookings.create')
+  repeatBooking(
+    @Req() req: IdentityRequest,
+    @Param('bookingId', new ParseUUIDPipe()) id: string,
+    @Body() input: IntervalDto,
+    @Headers('idempotency-key') key: string | undefined,
+  ) {
+    return this.scheduling.reserve(req.identity, input, this.key(key), String(req.id), id);
   }
 
   @Get('api/v1/rooms/:roomId/check-in-code')
-  getRoomCheckInCode(): never {
-    return notImplemented('getRoomCheckInCode');
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(SessionGuard)
+  @RequirePermission('m1.checkin-code.display')
+  getRoomCheckInCode(@Req() req: IdentityRequest, @Param('roomId') id: string) {
+    return this.scheduling.roomCheckInCode(req.identity, id);
   }
 
   @Get('api/v1/rooms/:roomId/resource-reasons')
-  listResourceReasons(): never {
-    return notImplemented('listResourceReasons');
+  @UseGuards(SessionGuard)
+  @RequirePermission('m1.resource-reasons.read')
+  listResourceReasons(
+    @Req() req: IdentityRequest,
+    @Param('roomId') id: string,
+    @Query() query: ReportDto,
+  ) {
+    return this.reports.reasons(req.identity, id, query);
   }
 
   @Get('api/v1/statistics/bookings')
-  bookingStatistics(): never {
-    return notImplemented('bookingStatistics');
+  @UseGuards(SessionGuard)
+  @RequirePermission('m1.statistics.read')
+  bookingStatistics(@Req() req: IdentityRequest, @Query() query: ReportDto) {
+    return this.reports.statistics(req.identity, query);
   }
 
   @Put('internal/v1/room-occupancies/:applicationId')

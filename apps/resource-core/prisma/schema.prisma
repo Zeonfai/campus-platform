@@ -109,6 +109,7 @@ model DRoom {
   bookings               M1Booking[]
   resourceEffects        M1ResourceEffect[]
   openingRules           DOpeningRule[]
+  checkInCodes           M1RoomCode[]
 
   @@index([departmentId])
   @@map("d_rooms")
@@ -204,7 +205,13 @@ model M1Booking {
   cancelledAt  DateTime? @db.Timestamptz(3)
   createdAt    DateTime  @default(now()) @db.Timestamptz(3)
 
+  checkedInAt  DateTime? @db.Timestamptz(3)
+  nextActionAt DateTime? @db.Timestamptz(3)
+  violationAt  DateTime? @db.Timestamptz(3)
+  reminders    M1Reminder[]
+
   @@index([roomId, startsAt, endsAt])
+  @@index([nextActionAt, id])
   @@index([userId, id])
   @@map("m1_bookings")
 }
@@ -216,6 +223,30 @@ model M1WriteReceipt {
   createdAt   DateTime @default(now()) @db.Timestamptz(3)
 
   @@map("m1_write_receipts")
+}
+
+model M1RoomCode {
+  roomId String @db.VarChar(100)
+  room   DRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  day    String @db.Char(10)
+  code   String @unique @db.Char(16)
+
+  @@id([roomId, day])
+  @@map("m1_room_codes")
+}
+
+model M1Reminder {
+  id String @id @db.Uuid
+  bookingId String @db.Uuid
+  booking M1Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  kind String @db.VarChar(30)
+  state String @default("WAITING_D") @db.VarChar(20)
+  dueAt DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([bookingId, kind])
+  @@index([state, id])
+  @@map("m1_reminders")
 }
 
 model M1ResourceEffect {

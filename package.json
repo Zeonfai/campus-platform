@@ -32,6 +32,8 @@
     "test:identity": "node tools/test-identity.mjs",
     "test:identity:data": "node tools/verify-identity-data.mjs",
     "test:scheduling": "node tools/test-scheduling.mjs",
+    "test:m1": "node tools/test-m1-attendance.mjs",
+    "test:m1:data": "node tools/verify-m1-data.mjs",
     "test:workflow": "node tools/test-workflow.mjs",
     "test:workflow:data": "node tools/verify-workflow-data.mjs",
     "test:workorders": "node tools/test-workorders.mjs",
