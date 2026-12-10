@@ -37,6 +37,8 @@ import { PrismaService } from '../../platform/prisma.service.js';
 import { NotFoundException } from '@nestjs/common';
 import { LoginDto, PageDto } from './identity.dto.js';
 import { SessionGuard, RequirePermission, type IdentityRequest } from './session.guard.js';
+import { NotificationDeliveryQueryDto } from './notification-delivery.dto.js';
+import { NotificationDeliveryService } from './notification-delivery.service.js';
 
 @Controller()
 @UseGuards(SessionGuard)
@@ -49,6 +51,7 @@ export class DController {
     private readonly services: ServiceIdentityService,
     private readonly resources: ResourceDirectoryService,
     private readonly db: PrismaService,
+    private readonly notificationDeliveries: NotificationDeliveryService,
   ) {}
   private key(value: string | undefined): string {
     if (!value || !isUUID(value)) throw new BadRequestException('Idempotency-Key must be a UUID');
@@ -390,6 +393,24 @@ export class DController {
   ) {
     if (!key || !isUUID(key)) throw new BadRequestException('Idempotency-Key must be a UUID');
     await this.support.read(req.identity, id, key);
+  }
+
+  @Get('api/v1/notification-deliveries')
+  @RequirePermission('d.notifications.read')
+  listNotificationDeliveries(
+    @Req() req: IdentityRequest,
+    @Query() query: NotificationDeliveryQueryDto,
+  ) {
+    return this.notificationDeliveries.listForAdministration(req.identity, query);
+  }
+
+  @Get('api/v1/notification-deliveries/:deliveryId/attempts')
+  @RequirePermission('d.notifications.read')
+  listNotificationDeliveryAttempts(
+    @Req() req: IdentityRequest,
+    @Param('deliveryId', new ParseUUIDPipe()) deliveryId: string,
+  ) {
+    return this.notificationDeliveries.attemptsForAdministration(req.identity, deliveryId);
   }
 
   @Get('api/v1/audit-events')

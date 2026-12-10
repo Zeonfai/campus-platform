@@ -149,3 +149,9 @@ TASK-009已提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-manag
 实现与验证状态：新增 D 投递/尝试记录迁移、事务内通知入队及可注入的接收人解析/渠道投递处理器，具备 PostgreSQL `SKIP LOCKED` 领取、租约令牌 fencing、指数退避和最多 8 次尝试，另有每 5 秒扫描的 worker。无渠道/目录适配器时 worker 保持队列待处理且不消耗尝试。完整 `pnpm check` 已通过，包括结构/lint/全工作区类型检查、14 项契约测试、全工作区构建和服务烟测；Prisma schema validate、迁移生成、D 模块构建及新集成脚本 lint/格式也通过。本机缺少 `.env`，D 投递 PostgreSQL 集成测试由隔离 GitHub Actions 环境运行并通过，详见下方 `48243448478`。
 
 2026-12-09 GitHub Actions 运行 `48241467233` 在 `test:identity:data` 失败，原因是空 schema 表数断言仍为 22，而 TASK-011 新增两张 D 投递表后实际为 24。修正表数断言，并将两张投递表加入种子幂等快照；同时把 `test:notification-delivery` 纳入串行 CI 入口。修复提交 `e6ccc04` 对应的 Actions 运行 `48243448478` 于2026-12-09完整通过，空 schema 重放确认24张表，D 通知投递 PostgreSQL 集成测试6项通过。
+
+## 14. 2026-12-10：D-006 通知投递运维可观测性
+
+在 TASK-011 的持久投递队列基础上补充全域管理员查询能力。`GET /api/v1/notification-deliveries` 支持按状态和游标分页查看投递状态、尝试次数及受限错误码，`GET /api/v1/notification-deliveries/:deliveryId/attempts` 查看同一投递的尝试历史。两项接口都要求 `d.notifications.read` 的 `ALL` 范围，响应不包含消息正文、收件地址或租约令牌。
+
+`/admin` 增加通知投递页签，支持状态筛选、分页和尝试历史查看。新增真实 HTTP 管理测试覆盖全域权限、非全域拒绝、UUID 校验、不存在记录、正文脱敏和尝试历史。`DEAD` 记录重放、真实外部渠道、统一身份目录、地址同意/退订和人工页面验收仍未完成，D-006 继续标记为部分实现。详见 [TASK-012 方案](implementation/task-012-d-notification-operations.md) 和 [验证记录](verification/2026-12-10-d-notification-operations.md)。
