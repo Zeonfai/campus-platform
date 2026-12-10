@@ -289,18 +289,54 @@ model M1DailyCode {
 }
 
 model DNotification {
-  id        String   @id @db.Uuid
-  userId    String   @db.VarChar(100)
-  user      DUser    @relation(fields: [userId], references: [id], onDelete: Restrict)
-  eventKey  String   @db.VarChar(200)
-  title     String   @db.VarChar(200)
-  body      String   @db.VarChar(1000)
-  read      Boolean  @default(false)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  id        String                 @id @db.Uuid
+  userId    String                 @db.VarChar(100)
+  user      DUser                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  eventKey  String                 @db.VarChar(200)
+  title     String                 @db.VarChar(200)
+  body      String                 @db.VarChar(1000)
+  read      Boolean                @default(false)
+  createdAt DateTime               @default(now()) @db.Timestamptz(3)
+  delivery  DNotificationDelivery?
 
   @@unique([userId, eventKey])
   @@index([userId, id])
   @@map("d_notifications")
+}
+
+model DNotificationDelivery {
+  id             String                         @id @db.Uuid
+  notificationId String                         @unique @db.Uuid
+  notification   DNotification                  @relation(fields: [notificationId], references: [id], onDelete: Restrict)
+  attempts       DNotificationDeliveryAttempt[]
+  status         String                         @default("PENDING") @db.VarChar(20)
+  attemptCount   Int                            @default(0)
+  nextAttemptAt  DateTime                       @default(now()) @db.Timestamptz(3)
+  leaseToken     String?                        @db.Uuid
+  leaseUntil     DateTime?                      @db.Timestamptz(3)
+  lastErrorCode  String?                        @db.VarChar(80)
+  deliveredAt    DateTime?                      @db.Timestamptz(3)
+  createdAt      DateTime                       @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime                       @updatedAt @db.Timestamptz(3)
+
+  @@index([status, nextAttemptAt, leaseUntil])
+  @@map("d_notification_deliveries")
+}
+
+model DNotificationDeliveryAttempt {
+  id          String                @id @db.Uuid
+  deliveryId  String                @db.Uuid
+  delivery    DNotificationDelivery @relation(fields: [deliveryId], references: [id], onDelete: Restrict)
+  attempt     Int
+  leaseToken  String                @db.Uuid
+  status      String                @db.VarChar(20)
+  errorCode   String?               @db.VarChar(80)
+  startedAt   DateTime              @default(now()) @db.Timestamptz(3)
+  completedAt DateTime?             @db.Timestamptz(3)
+
+  @@unique([deliveryId, attempt])
+  @@index([deliveryId, startedAt])
+  @@map("d_notification_delivery_attempts")
 }
 
 model DWriteReceipt {

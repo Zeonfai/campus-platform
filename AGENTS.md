@@ -8,7 +8,7 @@
 
 开始任务时，先阅读本文件，再阅读 docs/tasks.md 中的目标任务、docs/requirements.md 的相关需求，以及 docs/architecture.md 的相关章节。修改模块前，主动查找并阅读该路径下已有的模块 AGENTS.md。不要假定从仓库根启动时，所有深层规则都会自动加载。
 
-当前63个接口操作均已有实现（D29、M1 16、M2 7、M3 11），包含新GET开放规则；接口数量不是任务书完成率。TASK-009已按用户明确授权提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-management尚未人工体验、提交或推送，不表示main已合并。 TASK-010已补齐D管理和/admin页面；本轮一次pnpm check、最初10组管理及既有业务回归已有通过记录，last-admin破坏红/恢复10组绿，最终本地ci-check全通过（管理11组含政策撤权与互停并发），平台Actions仍未执行。当前新增变更未人工体验，不把接口全实现或旧测试作为全任务书验收。详情见docs/implementation/task-010-admin-management.md和docs/verification/2026-10-26-admin-management.md。
+当前65个接口操作均已有实现（D31、M1 16、M2 7、M3 11），包含通知投递运维查询和新GET开放规则；接口数量不是任务书完成率。TASK-009已按用户明确授权提交5d1a3f7并推送feat/booking-lifecycle；TASK-012在feat/d-common补充D通知投递运维查询，尚未人工页面验收。TASK-010已补齐D管理和/admin页面；本轮一次pnpm check、最初10组管理及既有业务回归已有通过记录，last-admin破坏红/恢复10组绿，最终本地ci-check全通过（管理11组含政策撤权与互停并发），平台Actions仍未执行。当前新增变更未人工体验，不把接口全实现或旧测试作为全任务书验收。详情见docs/implementation/task-010-admin-management.md、docs/implementation/task-012-d-notification-operations.md和docs/verification/2026-12-10-d-notification-operations.md。
 
 2026-10-22原初版已粗验并推送74822b9，已邀请协作；TASK-009已按用户明确授权推送feat/booking-lifecycle的5d1a3f7，本轮从此建立feat/admin-management继续。未明确规则允许简单初版并记录、体验后修改，不编造组内共识。用户暂不配置外部提醒渠道，先本地和自动检查；真实外部投递仍是待办，不是任务书豁免，也不扩张为云采购/生产发布授权。
 

@@ -4,7 +4,7 @@
 
 配置日期：2026-10-26；运行记录更新：2026-12-10。
 
-截至 2026-12-10，Project checks 已在 GitHub Actions 实际运行并通过：`main` f7da750（2026-10-26，run 40379315469）、`feat/m3-enhancements` ef7bbf2（12-08，47988171241）、`feat/d-common` cae6150（12-09，48244253472）、`feat/m2-policy` fd934c7（12-09，48291934411，191 秒、16 步全成功）、`feat/m2-policy` 最新 c9f4887（12-10，48467429772，206 秒）。12-10 以 `feat/m2-policy` 为目标创建 PR #2，pull_request 事件同样真实运行并通过（48486801873，168 秒），PR 检查状态 clean。`feat/d-common` 在 12-09 06:09 有一次真实数据库套件失败（48241467233），修复后 06:24、06:30 两次通过。仍没有 CD/云部署、镜像发布或主分支保护；CI 通过不等于功能人工验收。
+截至 2026-12-10，Project checks 已在 GitHub Actions 实际运行并通过：`main` f7da750（2026-10-26，run 40379315469）、`feat/m3-enhancements` ef7bbf2（12-08，47988171241）、`feat/d-common` cae6150（12-09，48244253472）、`feat/m2-policy` fd934c7（12-09，48291934411，191 秒、16 步全成功）、`feat/m2-policy` 最新 c9f4887（12-10，48467429772，206 秒）。12-10 以 `feat/m2-policy` 为目标创建 PR #2，pull_request 事件同样真实运行并通过（48486801873，168 秒），PR 检查状态 clean。`feat/d-common` 在 12-09 06:09 有一次真实数据库套件失败（48241467233），修复后 06:24、06:30 两次通过，其中 `e6ccc04` 对应的 48243448478 包含空 schema 24 张表重放和 D 通知投递 6 项 PostgreSQL 集成测试。仍没有 CD/云部署、镜像发布或主分支保护；CI 通过不等于功能人工验收。
 
 ## 触发与执行顺序
 
@@ -21,7 +21,7 @@ GitHub托管ubuntu-24.04隔离runner先设置Node24.22.0和pnpm10.33.4，再用�
 - test:scheduling
 - test:workflow、test:workorders
 - test:workflow:data、test:workorders:data
-- test:booking-lifecycle、test:admin-management
+- test:booking-lifecycle、test:admin-management、test:notification-delivery
 
 不能在这些测试运行时同时启动dev/watch或另一次构建，以免覆盖dist；数据库和HTTP核心逻辑不被mock。任一命令失败即停止后续检查，CI仍执行自己的容器清理。
 
@@ -47,5 +47,7 @@ GitHub托管ubuntu-24.04隔离runner先设置Node24.22.0和pnpm10.33.4，再用�
 ## 已完成的真实验证与仍未做的部分
 
 2026-10-26 的“尚未在 Actions 执行”已被后续运行推翻，保留为历史。已在真实 GitHub 托管 runner 上确认：固定版本 Node/pnpm 安装、隔离 PostgreSQL 启动、迁移与 seed、全部真实数据库套件、运行后清理均成功；`feat/d-common` 的一次失败也证明门禁会真实阻断。运行链接见本页开头。
+
+运行 `48243448478` 还验证了空 schema 24 张表重放和 D 通知投递 6 项 PostgreSQL 集成测试。仓库负责人仍需决定是否把该检查配置为 `main` 的合并门禁。失败不会触发发布或合并，生产部署始终另行审批。
 
 仍未做：CD（华为云统一测试部署、环境审批、固定镜像与回滚演练）、主分支保护、生产 secrets 管理、完整人工验收。CI 通过不能替代这些，也不能写成“全部验收完成”。

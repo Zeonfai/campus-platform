@@ -7,6 +7,7 @@ import RolesAdmin from './admin/RolesAdmin.vue';
 import ResourcesAdmin from './admin/ResourcesAdmin.vue';
 import UsersAdmin from './admin/UsersAdmin.vue';
 import AuditAdmin from './admin/AuditAdmin.vue';
+import NotificationDeliveryAdmin from './admin/NotificationDeliveryAdmin.vue';
 const session = useSession(),
   router = useRouter();
 const active = ref('');
@@ -33,6 +34,12 @@ const tabs = computed(() =>
       component: UsersAdmin,
     },
     { id: 'audit', label: '操作审计', show: can('d.audit.read'), component: AuditAdmin },
+    {
+      id: 'notification-delivery',
+      label: '通知投递',
+      show: can('d.notifications.read'),
+      component: NotificationDeliveryAdmin,
+    },
   ].filter((item) => item.show),
 );
 const selected = computed(() => tabs.value.find((item) => item.id === active.value));

@@ -4,7 +4,7 @@
 
 本模块职责：身份、会话、动态 RBAC、院系/教室/座位、通知、审计。对应页面由本模块负责人放入 apps/web/src/modules/d/，不能只交付后端。
 
-当前D29个操作均已有实现，全项目63操作（D29/M1 16/M2 7/M3 11），不等于任务书完成。TASK-010补齐院系/角色/已有用户访问/房座/开放规则/core审计与GET全周规则；方案docs/implementation/task-010-admin-management.md，最终验证docs/verification/2026-10-26-admin-management.md。TASK-009已推送5d1a3f7，本轮feat/admin-management未提交/推送或人工体验。已有10组管理及last-admin破坏红/恢复绿与旧模块一轮回归；最终完整本地ci-check含11组管理、原业务/数据/schema diff检查已全部通过，平台Actions仍未执行。
+当前D31个操作均已有实现，全项目65操作（D31/M1 16/M2 7/M3 11），不等于任务书完成。TASK-010补齐院系/角色/已有用户访问/房座/开放规则/core审计与GET全周规则；TASK-012补充通知投递运维查询，方案见docs/implementation/task-012-d-notification-operations.md，人工页面验收仍待。TASK-009已推送5d1a3f7。已有10组管理及last-admin破坏红/恢复绿与旧模块一轮回归；最终完整本地ci-check含11组管理、原业务/数据/schema diff检查已全部通过，平台Actions仍未执行。
 
 约束：不自行写 M1 占用表；停用主数据应协调调度内核。角色和管理范围必须在后端检查。
 

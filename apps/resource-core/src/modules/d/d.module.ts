@@ -1,5 +1,7 @@
 import { AdministrationService } from './administration.service.js';
 import { BookingSupportService } from './booking-support.service.js';
+import { NotificationDeliveryService } from './notification-delivery.service.js';
+import { NotificationDeliveryWorker } from './notification-delivery.worker.js';
 import { Module } from '@nestjs/common';
 import { ResourceDirectoryService } from './resource-directory.service.js';
 import { ServiceIdentityService } from './service-identity.service.js';
@@ -13,6 +15,8 @@ import { SessionGuard } from './session.guard.js';
   providers: [
     AdministrationService,
     BookingSupportService,
+    NotificationDeliveryService,
+    NotificationDeliveryWorker,
     IdentityService,
     DirectoryService,
     SessionGuard,
@@ -21,6 +25,7 @@ import { SessionGuard } from './session.guard.js';
   ],
   exports: [
     BookingSupportService,
+    NotificationDeliveryService,
     IdentityService,
     SessionGuard,
     ResourceDirectoryService,

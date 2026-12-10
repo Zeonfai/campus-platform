@@ -1,6 +1,6 @@
 # 任务安排与迭代追踪
 
-状态：2026-10-26 TASK-010公共管理初版。当前63个接口操作均已有实现（D29、M1 16、M2 7、M3 11），包含新GET开放规则；接口数量不是任务书完成率。TASK-009已按用户明确授权提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-management尚未人工体验、提交或推送，不表示main已合并。 最初10组管理与last-admin破坏/恢复、既有模块回归已有通过；最终完整本地ci-check已全通过（管理11组），GitHub Actions仍未实际运行。团队真实认领/评审和本轮人验仍待执行。
+状态：2026-10-26 TASK-010公共管理初版。当前63个接口操作均已有实现（D29、M1 16、M2 7、M3 11），包含新GET开放规则；接口数量不是任务书完成率。TASK-009已按用户明确授权提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-management尚未人工体验、提交或推送，不表示main已合并。 最初10组管理与last-admin破坏/恢复、既有模块回归已有通过；完整本地ci-check已全通过（管理11组）。GitHub Actions 于2026-12-09在feat/d-common运行48243448478完整通过，main分支合并门禁仍待配置。团队真实认领/评审和各分支人验仍待执行。
 
 ## 1. 六人主责
 
@@ -139,3 +139,19 @@ TASK-009已提交5d1a3f7并推送feat/booking-lifecycle；当前feat/admin-manag
 /admin实现院系/房座注册资料与停用、角色和已有用户授权、整周开放时间和core审计；公开用户注册/改密/跨服务审计汇聚未做。精确scope、授予上限、禁止自改、最后管理员与安全锁、版本/幂等、固定房间归属和M1资源锁均纳入初版。审查后政策写共用安全锁、GET开放规则快照、前端409草稿冻结已修。
 
 最终本地bash tools/ci-check.sh已退出0：修复后pnpm check、真实数据库、core5迁移22表重放/seed不变、身份8组/调度7组/M2 8组/M3 12组、两套workflow数据验证、生命周期9组与管理11组全部通过，两服务schema diff为空。管理第10组验证政策撤权后403且政策不变，第11组验证互停管理员并发。last-admin守卫隔离破坏曾预期409实际200而失败，逐字节恢复后10组绿，最终CI入口11组通过。此处为本地结果，GitHub Actions平台仍未执行。 证据见 [本轮管理验证](verification/2026-10-26-admin-management.md)。CI工作流及 [CI说明](ci.md)已存在、Action固定SHA，但未推送在平台实际运行或成为合并门禁。用户无外部提醒渠道，暂先本地/自动检查；外部真实投递、云、完整发布审批/回退与申诉仍待，不记作需求豁免。
+
+## 13. 2026-12-09：TASK-011 D 通知投递基础
+
+当前分支 `feat/d-common` 从 `main` 建立。D-006 拆分为站内通知、持久投递意图与重试、真实渠道送达、接收地址治理。用户选择可替换投递接口，接收人由登录账号/统一身份目录适配器解析，不新增个人联系方式字段。
+
+本轮范围是 D 侧可持久重试的通知投递队列与接收人/渠道接口，M1 业务事务仅通过 D 模块通知边界写入意图；不访问 workflow 数据库、不修改公共 OpenAPI、不安装依赖、不配置真实渠道或凭据。完整验收和失败规则见 [TASK-011 方案](implementation/task-011-d-notification-delivery.md)。外部渠道、统一身份目录接入、地址验证/同意退订和真实送达验收仍未完成，D-006 不标记完成。
+
+实现与验证状态：新增 D 投递/尝试记录迁移、事务内通知入队及可注入的接收人解析/渠道投递处理器，具备 PostgreSQL `SKIP LOCKED` 领取、租约令牌 fencing、指数退避和最多 8 次尝试，另有每 5 秒扫描的 worker。无渠道/目录适配器时 worker 保持队列待处理且不消耗尝试。完整 `pnpm check` 已通过，包括结构/lint/全工作区类型检查、14 项契约测试、全工作区构建和服务烟测；Prisma schema validate、迁移生成、D 模块构建及新集成脚本 lint/格式也通过。本机缺少 `.env`，D 投递 PostgreSQL 集成测试由隔离 GitHub Actions 环境运行并通过，详见下方 `48243448478`。
+
+2026-12-09 GitHub Actions 运行 `48241467233` 在 `test:identity:data` 失败，原因是空 schema 表数断言仍为 22，而 TASK-011 新增两张 D 投递表后实际为 24。修正表数断言，并将两张投递表加入种子幂等快照；同时把 `test:notification-delivery` 纳入串行 CI 入口。修复提交 `e6ccc04` 对应的 Actions 运行 `48243448478` 于2026-12-09完整通过，空 schema 重放确认24张表，D 通知投递 PostgreSQL 集成测试6项通过。
+
+## 14. 2026-12-10：D-006 通知投递运维可观测性
+
+在 TASK-011 的持久投递队列基础上补充全域管理员查询能力。`GET /api/v1/notification-deliveries` 支持按状态和游标分页查看投递状态、尝试次数及受限错误码，`GET /api/v1/notification-deliveries/:deliveryId/attempts` 查看同一投递的尝试历史。两项接口都要求 `d.notifications.read` 的 `ALL` 范围，响应不包含消息正文、收件地址或租约令牌。
+
+`/admin` 增加通知投递页签，支持状态筛选、分页和尝试历史查看。新增真实 HTTP 管理测试覆盖全域权限、非全域拒绝、UUID 校验、不存在记录、正文脱敏和尝试历史。`DEAD` 记录重放、真实外部渠道、统一身份目录、地址同意/退订和人工页面验收仍未完成，D-006 继续标记为部分实现。详见 [TASK-012 方案](implementation/task-012-d-notification-operations.md) 和 [验证记录](verification/2026-12-10-d-notification-operations.md)。

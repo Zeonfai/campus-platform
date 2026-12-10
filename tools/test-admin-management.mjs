@@ -311,6 +311,63 @@ try {
   assert.equal((await call('/api/v1/users', { token: null })).status, 401);
   assert.equal((await call('/api/v1/users', { token: tokens.reader })).status, 403);
   assert.equal((await call('/api/v1/audit-events', { token: tokens.department })).status, 403);
+  const deliveryNotificationId = randomUUID();
+  const deliveryId = randomUUID();
+  const attemptId = randomUUID();
+  await db.query(
+    'INSERT INTO d_notifications (id,"userId","eventKey",title,body) VALUES ($1,$2,$3,$4,$5)',
+    [
+      deliveryNotificationId,
+      userId('target'),
+      prefix + '-delivery',
+      'Delivery audit',
+      'private body',
+    ],
+  );
+  await db.query(
+    'INSERT INTO d_notification_deliveries (id,"notificationId",status,"attemptCount","lastErrorCode") VALUES ($1,$2,\'DEAD\',8,\'DELIVERY_FAILED\')',
+    [deliveryId, deliveryNotificationId],
+  );
+  await db.query(
+    'INSERT INTO d_notification_delivery_attempts (id,"deliveryId",attempt,"leaseToken",status,"errorCode","completedAt") VALUES ($1,$2,1,$3,\'FAILED\',\'DELIVERY_FAILED\',CURRENT_TIMESTAMP)',
+    [attemptId, deliveryId, randomUUID()],
+  );
+  const deliveryPage = await call('/api/v1/notification-deliveries?status=DEAD&limit=1', {
+    token: tokens.admin,
+  });
+  assert.equal(deliveryPage.status, 200);
+  assert.equal(deliveryPage.body.items.length, 1);
+  assert.equal(deliveryPage.body.items[0].id, deliveryId);
+  assert.equal(deliveryPage.body.items[0].lastErrorCode, 'DELIVERY_FAILED');
+  assert.ok(!JSON.stringify(deliveryPage.body).includes('private body'));
+  const attemptsPage = await call('/api/v1/notification-deliveries/' + deliveryId + '/attempts', {
+    token: tokens.admin,
+  });
+  assert.equal(attemptsPage.status, 200);
+  assert.deepEqual(
+    attemptsPage.body.items.map((item) => item.id),
+    [attemptId],
+  );
+  assert.equal(
+    (await call('/api/v1/notification-deliveries', { token: tokens.department })).status,
+    403,
+  );
+  assert.equal(
+    (await call('/api/v1/notification-deliveries/not-a-uuid/attempts', { token: tokens.admin }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (
+      await call('/api/v1/notification-deliveries/' + randomUUID() + '/attempts', {
+        token: tokens.admin,
+      })
+    ).status,
+    404,
+  );
+  pass(
+    'notification delivery operations expose sanitized status and attempt history only to global D administrators',
+  );
   assert.equal(
     (
       await write(
