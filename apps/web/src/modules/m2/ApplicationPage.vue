@@ -15,6 +15,7 @@ const permissions = computed(() => session.user?.permissions ?? []);
 const canCreate = computed(() => permissions.value.includes('m2.applications.create'));
 const canApprove = computed(() => permissions.value.includes('m2.approvals.decide'));
 const canReadPolicies = computed(() => permissions.value.includes('m2.policies.read'));
+const canWritePolicies = computed(() => permissions.value.includes('m2.policies.write'));
 const tomorrow = new Date(Date.now() + 86400000 + 8 * 3600000).toISOString().slice(0, 10);
 const roomId = ref('');
 const purpose = ref('');
@@ -631,6 +632,9 @@ onBeforeUnmount(() => {
     >
       加载更多流程
     </button>
+    <p v-if="canWritePolicies" class="muted">
+      <RouterLink to="/approval-policies">管理审批政策与版本 →</RouterLink>
+    </p>
   </section>
 </template>
 
