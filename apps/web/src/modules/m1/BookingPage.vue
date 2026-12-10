@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { components } from '@campus/contracts/api';
 import { PublicApiError, useSession } from '../d/session';
@@ -22,6 +22,22 @@ const error = ref('');
 const codes = ref<Record<string, string>>({});
 const repeated = ref<components['schemas']['Booking']>();
 const keys = new Map<string, string>();
+const codes = ref<Record<string, string>>({});
+const historyBusy = ref(false);
+const clock = ref(Date.now());
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+function canCheckIn(item: components['schemas']['Booking']) {
+  const opensAt = item.checkInOpensAt;
+  const closesAt = item.checkInClosesAt;
+  return (
+    item.status === 'BOOKED' &&
+    Boolean(opensAt && closesAt) &&
+    opensAt !== undefined &&
+    closesAt !== undefined &&
+    clock.value >= Date.parse(opensAt) &&
+    clock.value < Date.parse(closesAt)
+  );
+}
 let generation = 0;
 function interval() {
   return { startsAt: `${start.value}:00+08:00`, endsAt: `${end.value}:00+08:00` };
@@ -43,6 +59,8 @@ function key(payload: unknown): string {
   return next;
 }
 async function history(more = false) {
+  if (historyBusy.value) return;
+  historyBusy.value = true;
   const version = generation;
   try {
     const result = await session.request<components['schemas']['BookingPage']>(
@@ -52,7 +70,9 @@ async function history(more = false) {
     bookings.value = more ? [...bookings.value, ...result.items] : result.items;
     bookingCursor.value = result.nextCursor;
   } catch (failure) {
-    fail(failure);
+    if (version === generation) fail(failure);
+  } finally {
+    historyBusy.value = false;
   }
 }
 async function search(more = false) {
@@ -82,12 +102,14 @@ async function reserve(seatId: string) {
   error.value = '';
   notice.value = '';
   const body = { seatId, ...interval() };
+  const version = generation;
   try {
     await session.request<components['schemas']['Booking']>('/api/v1/bookings', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'idempotency-key': key(['reserve', body]) },
       body: JSON.stringify(body),
     });
+    if (version !== generation) return;
     keys.delete(JSON.stringify(['reserve', body]));
     notice.value = '预约已保存';
     await history();
@@ -99,6 +121,7 @@ async function reserve(seatId: string) {
   }
 }
 async function cancel(id: string) {
+  const version = generation;
   if (saving.value) return;
   saving.value = true;
   error.value = '';
@@ -112,6 +135,7 @@ async function cancel(id: string) {
         body: JSON.stringify({ reason: '用户主动取消' }),
       },
     );
+    if (version !== generation) return;
     keys.delete(JSON.stringify(['cancel', id]));
     notice.value = '预约已取消';
     await history();
@@ -206,13 +230,23 @@ watch(
       codes.value = {};
       repeated.value = undefined;
       keys.clear();
+      codes.value = {};
       void router.replace('/login');
     }
   },
 );
 onMounted(() => {
+  clockTimer = setInterval(() => {
+    clock.value = Date.now();
+  }, 1000);
   if (session.loggedIn) void history();
   else void router.replace('/login');
+});
+onUnmounted(() => {
+  generation++;
+  if (clockTimer) clearInterval(clockTimer);
+  codes.value = {};
+  keys.clear();
 });
 const powers = { NONE: '无插座', FIXED: '固定插座', RAIL: '移动导轨插座' };
 const states: Record<string, string> = {
@@ -297,7 +331,9 @@ const reminderNames: Record<string, string> = {
   <section class="panel" style="margin-top: 24px">
     <div class="panel-heading">
       <h2>我的预约</h2>
-      <button class="secondary-button" :disabled="saving" @click="history()">刷新</button>
+      <button class="secondary-button" :disabled="saving || historyBusy" @click="history()">
+        刷新
+      </button>
     </div>
     <p v-if="!bookings.length" class="muted">暂无预约记录。</p>
     <article v-for="item in bookings" :key="item.id" class="booking-row">

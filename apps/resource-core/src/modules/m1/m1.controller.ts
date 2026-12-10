@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   Headers,
+  Header,
   HttpCode,
   Header,
   Param,
@@ -20,6 +21,9 @@ import { SessionGuard, RequirePermission, type IdentityRequest } from '../d/sess
 import { ServiceIdentityService } from '../d/service-identity.service.js';
 import {
   AvailabilityDto,
+  CheckInDto,
+  IntervalDto,
+  OperationsQueryDto,
   BookingDto,
   OccupancyDto,
   MaintenanceDto,
@@ -35,6 +39,8 @@ import { M1ReportingService } from './reporting.service.js';
 @Controller()
 export class M1Controller {
   constructor(
+    private readonly lifecycle: BookingLifecycleService,
+    private readonly operations: BookingOperationsService,
     private readonly scheduling: SchedulingService,
     private readonly services: ServiceIdentityService,
     private readonly reports: M1ReportingService,

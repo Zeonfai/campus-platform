@@ -1,3 +1,4 @@
+import { databaseNow } from '../../platform/transaction.js';
 import { isUUID } from 'class-validator';
 import {
   BadRequestException,
@@ -53,7 +54,7 @@ const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.Inp
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-function booking(row: M1Booking): components['schemas']['Booking'] {
+export function booking(row: M1Booking): components['schemas']['Booking'] {
   return {
     id: row.id,
     roomId: row.roomId,
@@ -154,8 +155,11 @@ export class SchedulingService {
       this.directory.requireRoom(identity, seat.room, 'm1.bookings.create', true);
       if (!seat.enabled || !seat.room.enabled) throw new ConflictException('Resource is disabled');
       if (start.getTime() <= +this.clock.now())
+      const now = await databaseNow(tx);
+      const policy = await tx.dBookingPolicy.findUniqueOrThrow({ where: { id: 'default' } });
+      if (start.getTime() <= +now)
         throw new BadRequestException('Booking must start in the future');
-      if (end.getTime() - start.getTime() > (await this.directory.maxHours(tx)) * 3600000)
+      if (end.getTime() - start.getTime() > policy.maxHours * 3600000)
         throw new BadRequestException('Booking exceeds maximum duration');
       if (!(await this.directory.isOpen(tx, seat.roomId, start, end)))
         throw new ConflictException('Room is outside its configured opening hours');
@@ -586,6 +590,7 @@ export class SchedulingService {
               throw new ConflictException('Room has conflicting allocations');
           }
         }
+        const resourceNow = await databaseNow(tx);
         const row = await tx.m1ResourceEffect.upsert({
           where: { sourceModule_sourceId: { sourceModule, sourceId: id } },
           create: {
@@ -599,6 +604,7 @@ export class SchedulingService {
             operationId: input.operationId,
             actorId: input.actorId,
             reason: input.reason,
+            releasedAt: release ? resourceNow : null,
           },
           update: {
             state: release ? 'RELEASED' : 'ACTIVE',
@@ -606,6 +612,7 @@ export class SchedulingService {
             operationId: input.operationId,
             actorId: input.actorId,
             reason: input.reason,
+            ...(release && !current?.releasedAt ? { releasedAt: resourceNow } : {}),
           },
         });
         response = json(effect(row));
