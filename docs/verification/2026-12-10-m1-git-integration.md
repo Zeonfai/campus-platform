@@ -26,6 +26,28 @@
 
 本地切片的此前业务验证见 [M1 验证记录](2026-12-10-m1.md)。本轮只做提取范围、源码一致性、结构、Git 差异和合并检查，不将旧回归结果作为远程集成验证。
 
-当前为推送准备阶段：分支提交、远程推送和合并结果将在实际操作后补充。没有完成完整浏览器人工验收或另一成员评审。
+实际已运行：
+
+- 已提交 M1 切片：`03c85ff`，32 个文件，0 个删除；提交身份明确为 Codex，不冒用用户或评审者身份。
+- 结构检查通过：5 个包、62 操作，其中 46 已实现、16 占位，路由与 schema 引用解析正常。
+- 22 个源码/迁移/测试文件与此前本地实现逐字一致；OpenAPI 仅整理了格式，JSON 语义与本地实现一致；24 个文档链接可解析。
+- `git diff --cached --check` 通过；暂存范围无 M2/M3、D 管理页面、CI 或私密配置文件，检查未发现本机四份配置与演示账号文件中的私密值进入暂存内容。
+- `git merge-tree --write-tree --name-only origin/main HEAD` 返回 1，确认以下 11 个冲突文件。此操作未向工作目录写入冲突文件，也未开始实际 merge/rebase；已停止合并，不处理冲突或写入 main。
+
+```text
+apps/resource-core/prisma/schema.prisma
+apps/resource-core/src/modules/m1/AGENTS.md
+apps/resource-core/src/modules/m1/m1.controller.ts
+apps/resource-core/src/modules/m1/m1.module.ts
+apps/resource-core/src/modules/m1/scheduling.service.ts
+apps/web/src/modules/m1/BookingPage.vue
+docs/api-contract.md
+docs/handoff/AI-M1.md
+docs/tasks.md
+packages/contracts/openapi.json
+tools/verify-identity-data.mjs
+```
+
+远程推送尚待实际结果确认；合并未完成。没有完成完整浏览器人工验收或另一成员评审。即使人工消除了文本冲突，也须先处理上述迁移和行为重叠，再在隔离环境验证，不能直接将本地两条迁移叠加到远程数据库。
 
 项目 `AGENTS.md` 要求：**“代码冲突由人处理，AI 遇到冲突应停止该合并操作并报告。”** 如合并检查发现冲突，本轮停止合并，不自动选择任一实现覆盖另一实现。
