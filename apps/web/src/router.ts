@@ -11,6 +11,10 @@ export const router = createRouter({
     { path: '/bookings', component: () => import('./modules/m1/BookingPage.vue') },
     { path: '/work-orders', component: () => import('./modules/m3/WorkOrderPage.vue') },
     { path: '/applications', component: () => import('./modules/m2/ApplicationPage.vue') },
+    {
+      path: '/approval-policies',
+      component: () => import('./modules/m2/PolicyPage.vue'),
+    },
     { path: '/login', component: () => import('./modules/d/LoginPage.vue') },
     { path: '/admin', component: () => import('./modules/d/AdminPage.vue') },
     { path: '/directory', component: () => import('./modules/d/DirectoryPage.vue') },

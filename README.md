@@ -12,11 +12,11 @@
 
 管理写受精确权限范围、授予上限、版本与持久幂等保护，禁止本人改本人授权；全局安全锁和锁后操作者重读保护并发撤权及最后管理员。房间创建后固定院系/专属属性，启停与开放规则竞争M1教室锁、保留既有记录。开放规则按整周替换、周一1至周日7、支持24:00；读取使用同一数据库快照。页面409后草稿失效，必须重新载入，不能把旧输入自动配新版本。详见 [TASK-010方案](docs/implementation/task-010-admin-management.md)。
 
-最终本地bash tools/ci-check.sh已退出0：修复后pnpm check、真实数据库、core5迁移22表重放/seed不变、身份8组/调度7组/M2 8组/M3 12组、两套workflow数据验证、生命周期9组与管理11组全部通过，两服务schema diff为空。管理第10组验证政策撤权后403且政策不变，第11组验证互停管理员并发。last-admin守卫隔离破坏曾预期409实际200而失败，逐字节恢复后10组绿，最终CI入口11组通过。此处为本地结果，GitHub Actions平台仍未执行。 详情汇总至 [管理验证](docs/verification/2026-10-26-admin-management.md)；上轮 [签到验证](docs/verification/2026-10-26-booking-lifecycle.md)与更早记录保留当时事实，不替代本轮结果。
+最终本地bash tools/ci-check.sh已退出0：修复后pnpm check、真实数据库、core5迁移22表重放/seed不变、身份8组/调度7组/M2 8组/M3 12组、两套workflow数据验证、生命周期9组与管理11组全部通过，两服务schema diff为空。管理第10组验证政策撤权后403且政策不变，第11组验证互停管理员并发。last-admin守卫隔离破坏曾预期409实际200而失败，逐字节恢复后10组绿，最终CI入口11组通过。此处为本地结果；GitHub Actions 已在 main、feat/m3-enhancements、feat/d-common、feat/m2-policy 实际运行并通过，仍无 CD/云部署（见 docs/ci.md）。 详情汇总至 [管理验证](docs/verification/2026-10-26-admin-management.md)；上轮 [签到验证](docs/verification/2026-10-26-booking-lifecycle.md)与更早记录保留当时事实，不替代本轮结果。
 
 原签到规则保留：默认[-15min,+15min)签到，-15/+10站内提醒、+15未签取消；旧预约不追溯处罚，新预约才启用违约，故障影响免罚，暂不自动封禁。新预约冻结政策，首次releasedAt不因重复释放延长。入口/bookings、/booking-operations、/notifications；管理入口/admin。
 
-用户暂未提供外部提醒渠道，先完成本地与自动检查；邮件/微信等真实外部投递仍未交付，不能写成任务书豁免。CI源码和 [运行说明](docs/ci.md)已准备，官方Action固定SHA，仅本地准备，尚无GitHub Actions实际运行或合并门禁通过记录。云部署、生产审批/回退、申诉、正式身份运维和跨服务审计汇聚继续待办。
+用户暂未提供外部提醒渠道，先完成本地与自动检查；邮件/微信等真实外部投递仍未交付，不能写成任务书豁免。CI 已在 GitHub Actions 实际运行并通过（push 与 pull_request 均触发），见 [运行说明](docs/ci.md)；仍无 CD/云部署、镜像发布或主分支保护。云部署、生产审批/回退、申诉、正式身份运维和跨服务审计汇聚继续待办。
 
 core为5条已应用迁移、22张表；workflow为3条、14张表，不计Prisma迁移表。两服务分库账号与真实HTTP边界保持。工具链Node24.22.0/pnpm10.33.4，当前用户不重初始化.env或密码，不改Python环境。更多状态见 [启动索引](docs/bootstrap-status.md)。
 
@@ -95,7 +95,7 @@ pnpm dev
 
 启动器 `tools/dev-local.mjs` 会给本地两后端提供仅进程有效且彼此独立的 M2/M3 随机服务令牌及 loopback core 地址，不修改 .env、不保存密钥；若已有配置不一致则拒绝启动。它只用于本地 development/test；生产或单独启动服务必须正式配置并管理凭据。这是前端与两个后端的开发进程，终端 Ctrl+C 可结束。打开 http://localhost:5173/login；用编辑器在本机查看 `.local/demo-accounts.json` 中的随机账号密码，选择 demo-student-a、demo-manager-a 或 demo-admin 对比范围。令牌只在浏览器内存中，刷新后重新登录。目录展示登记信息；登录后从侧栏“预约自习座位”或 `/bookings` 查询未来整点时段、筛选插座、预约和取消。演示教室每日 08:00–22:00，单次默认最多 4 小时。
 
-M2 页面入口是侧栏“整室申请”或 `/applications`。在空闲的未来时段用 demo-student-a 提交 demo-room-a 申请；退出后分别用 demo-department-a、demo-manager-a 按顺序审批，再切回申请人查询批准并撤回。密码均只在本机私密文件中查看。两次审批不能由申请人或同一人完成；只有状态“已批准”才表示资源已确认，只有“已撤回”才表示释放已确认。此流程供新成员独立复现；用户的主要流程粗验不代替全部审批边界和失败场景验收。
+M2 页面入口是侧栏“整室申请”或 `/applications`。在空闲的未来时段用 demo-student-a 提交 demo-room-a 申请；退出后分别用 demo-department-a、demo-manager-a 按顺序审批，再切回申请人查询批准并撤回。密码均只在本机私密文件中查看。两次审批不能由申请人或同一人完成；只有状态“已批准”才表示资源已确认，只有“已撤回”才表示释放已确认。此流程供新成员独立复现；用户的主要流程粗验不代替全部审批边界和失败场景验收。管理员另有 `/approval-policies` 政策管理页：按版本追加、2–10 级、保存带 expectedRevision，旧申请保留提交时的步骤快照；该页已通过静态检查、mock 冒烟与真实 CI（push + PR #2），本机数据库环境下的人工验收待执行。
 
 M3 入口为 `/work-orders`：demo-student-a 报修 demo-room-a，demo-manager-a 派给 demo-department-a，后者开始/完工，再由 demo-manager-a 验收，报告人关闭后评价。先运行已授权本地 demo seed 补齐 create-only 权限；未具备权限时不要手工改库。此步骤供新成员复现与后续系统验收；主要流程粗验不意味着所有维修边界已验收。公共教室允许报修不代表院系管理员可跨院系派单/维修/验收；已有预约受维修影响需人工联系，不自动取消。
 

@@ -7,6 +7,9 @@ const session = useSession();
 const router = useRouter();
 const logoutError = ref('');
 const leaving = ref(false);
+const canManagePolicies = computed(
+  () => session.user?.permissions.includes('m2.policies.write') ?? false,
+);
 const canManage = computed(() =>
   [
     'd.departments.write',
@@ -43,6 +46,9 @@ async function logout(): Promise<void> {
         <RouterLink v-if="session.loggedIn" to="/bookings">预约自习座位</RouterLink>
         <RouterLink v-if="session.loggedIn" to="/work-orders">物业报修与维修</RouterLink>
         <RouterLink v-if="session.loggedIn" to="/applications">整教室申请与审批</RouterLink>
+        <RouterLink v-if="session.loggedIn && canManagePolicies" to="/approval-policies"
+          >审批政策</RouterLink
+        >
         <RouterLink :to="session.loggedIn ? '/directory' : '/login'">{{
           session.loggedIn ? '教室与座位' : '登录平台'
         }}</RouterLink>
